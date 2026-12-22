@@ -1,0 +1,3 @@
+# Set both secrets locally. Generate DATA_KEY_V1 with: openssl rand -base64 32
+DATA_KEY_V1=
+LOCAL_ADMIN_PASSWORD=

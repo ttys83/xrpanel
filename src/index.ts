@@ -1,0 +1,96 @@
+import { render } from './config';
+import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
+import { addNode, addUser, nodeIdentity, overview, report, rotateNodeKey, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
+
+const securityHeaders = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+};
+
+function reply(payload: unknown, status = 200, headers?: Record<string, string>) {
+  return Response.json(payload, { status, headers: { ...securityHeaders, ...headers } });
+}
+
+async function publicRoutes(request: Request, url: URL, env: Env) {
+  const match = /^\/sub\/([A-Za-z0-9_-]{43})$/.exec(url.pathname);
+  if (request.method === 'GET' && match) {
+    const formats = url.searchParams.getAll('format');
+    const format = formats[0];
+    if (formats.length !== 1 || (format !== 'onexray' && format !== 'happ')) {
+      throw new HttpError(400, 'invalid_format');
+    }
+    const rows = await subscriptionRows(env, match[1], format, Date.now());
+    if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
+    const profiles = await Promise.all(rows.map(async row =>
+      render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label)));
+    const headers: Record<string, string> = { 'profile-title': 'Aironet' };
+    if (format === 'happ') headers['profile-update-interval'] = '1';
+    return reply(profiles, 200, headers);
+  }
+  if (url.pathname === '/api/v1/agent/state' && request.method === 'GET') {
+    return reply(await snapshot(env, await nodeIdentity(env, request.headers.get('Authorization'))));
+  }
+  if (url.pathname === '/api/v1/agent/report' && request.method === 'POST') {
+    const node = await nodeIdentity(env, request.headers.get('Authorization'));
+    return reply(await report(env, node, await readObject(request)));
+  }
+  throw new HttpError(404, 'not_found');
+}
+
+async function adminRoutes(request: Request, url: URL, env: Env) {
+  const actor = await administrator(request, url, env);
+  if (request.method !== 'GET' && request.headers.get('Origin') !== url.origin) {
+    throw new HttpError(403, 'invalid_origin');
+  }
+  const path = url.pathname;
+  if (path === '/api/v1/admin/state' && request.method === 'GET') {
+    const publicOrigin = localMode(url, env) ? url.origin : 'https://' + env.PUBLIC_HOST;
+    return reply({ ...await overview(env), publicOrigin });
+  }
+  if (path === '/api/v1/admin/nodes' && request.method === 'POST') {
+    return reply(await addNode(env, actor, await readObject(request)), 201);
+  }
+  if (path === '/api/v1/admin/users' && request.method === 'POST') {
+    return reply(await addUser(env, actor, await readObject(request)), 201);
+  }
+  const user = /^\/api\/v1\/admin\/users\/([a-f0-9-]{36})(\/link)?$/.exec(path);
+  if (user) {
+    if (user[2] && request.method === 'GET') return reply(await subscriptionToken(env, actor, user[1], false));
+    if (user[2] && request.method === 'POST') return reply(await subscriptionToken(env, actor, user[1], true));
+    if (!user[2] && request.method === 'PATCH') return reply(await updateUser(env, actor, user[1], await readObject(request)));
+  }
+  const node = /^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})\/key$/.exec(path);
+  if (node && request.method === 'POST') return reply(await rotateNodeKey(env, actor, node[1]));
+  if (request.method === 'GET' && ['/', '/app.js', '/style.css'].includes(path)) {
+    const response = await env.ASSETS.fetch(request);
+    const headers = new Headers(response.headers);
+    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+    return new Response(response.body, { status: response.status, headers });
+  }
+  throw new HttpError(404, 'not_found');
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const local = localMode(url, env);
+    try {
+      if (url.pathname === '/healthz' && request.method === 'GET'
+        && (local || url.hostname === env.ADMIN_HOST || url.hostname === env.PUBLIC_HOST)) return reply({ ok: true });
+      const publicPath = url.pathname.startsWith('/sub/') || url.pathname.startsWith('/api/v1/agent/');
+      if (url.hostname === env.PUBLIC_HOST || (local && publicPath)) return await publicRoutes(request, url, env);
+      if (url.hostname === env.ADMIN_HOST || local) return await adminRoutes(request, url, env);
+      throw new HttpError(404, 'not_found');
+    } catch (error) {
+      if (error instanceof HttpError) {
+        const headers = local && error.code === 'login_required'
+          ? { 'WWW-Authenticate': 'Basic realm="Aironet local"' } : undefined;
+        return reply({ error: error.code }, error.status, headers);
+      }
+      return reply({ error: 'service_unavailable' }, 503);
+    }
+  },
+} satisfies ExportedHandler<Env>;

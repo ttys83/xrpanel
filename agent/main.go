@@ -1,0 +1,439 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const maxStateBytes = 4 << 20
+
+var (
+	uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
+	keyPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+)
+
+type entry struct {
+	UserID    string `json:"user_id"`
+	Version   int64  `json:"version"`
+	Active    bool   `json:"active"`
+	ExpiresAt *int64 `json:"expires_at"`
+	UUID      string `json:"uuid"`
+	Reported  string `json:"reported"`
+}
+
+func (e entry) email() string { return "aironet." + e.UserID + "@managed.invalid" }
+
+func (e entry) active(now time.Time) bool {
+	return e.Active && (e.ExpiresAt == nil || *e.ExpiresAt > now.UnixMilli())
+}
+
+type state struct {
+	NodeID     string  `json:"node_id"`
+	Inbound    string  `json:"inbound"`
+	Flow       string  `json:"flow"`
+	Generation int64   `json:"generation"`
+	Entries    []entry `json:"entries"`
+}
+
+type result struct {
+	UserID  string `json:"user_id"`
+	Version int64  `json:"version"`
+	Status  string `json:"status"`
+}
+
+type account struct {
+	Type string `json:"_TypedMessage_"`
+	ID   string `json:"id"`
+	Flow string `json:"flow"`
+}
+
+type xray struct {
+	binary  string
+	address string
+	inbound string
+}
+
+func (x xray) call(ctx context.Context, action string, input []byte, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	flags := append([]string{"api", action, "-s=" + x.address, "-t=4"}, args...)
+	cmd := exec.CommandContext(ctx, x.binary, flags...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New("Xray API call failed")
+	}
+	return output, nil
+}
+
+func (x xray) users(ctx context.Context) (map[string]account, error) {
+	output, err := x.call(ctx, "inbounduser", nil, "-tag="+x.inbound)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Users []struct {
+			Email   string  `json:"email"`
+			Account account `json:"account"`
+		} `json:"users"`
+	}
+	if len(output) > maxStateBytes || json.Unmarshal(output, &response) != nil {
+		return nil, errors.New("invalid Xray API response")
+	}
+	users := make(map[string]account, len(response.Users))
+	for _, user := range response.Users {
+		if user.Email != "" {
+			users[strings.ToLower(user.Email)] = user.Account
+		}
+	}
+	return users, nil
+}
+
+func (x xray) add(ctx context.Context, item entry, flow string) {
+	config := map[string]any{"inbounds": []any{map[string]any{
+		"tag": x.inbound, "protocol": "vless", "listen": "127.0.0.1", "port": 1,
+		"settings": map[string]any{
+			"decryption": "none",
+			"clients":    []any{map[string]string{"id": item.UUID, "email": item.email(), "flow": flow}},
+		},
+	}}}
+	body, err := json.Marshal(config)
+	if err == nil {
+		_, _ = x.call(ctx, "adu", body, "stdin:")
+	}
+}
+
+func (x xray) remove(ctx context.Context, email string) {
+	_, _ = x.call(ctx, "rmu", nil, "-tag="+x.inbound, email)
+}
+
+func (x xray) reconcile(ctx context.Context, desired state) []result {
+	if len(desired.Entries) == 0 {
+		return nil
+	}
+	before, err := x.users(ctx)
+	changed := false
+	if err == nil {
+		// Remove expired and revoked accounts before additions.
+		for _, item := range desired.Entries {
+			existing := before[item.email()]
+			if !item.active(time.Now()) && existing.ID == item.UUID && existing.Type == "xray.proxy.vless.Account" {
+				x.remove(ctx, item.email())
+				changed = true
+			}
+		}
+		for _, item := range desired.Entries {
+			if _, exists := before[item.email()]; !exists && item.active(time.Now()) {
+				x.add(ctx, item, desired.Flow)
+				changed = true
+			}
+		}
+	}
+
+	after := before
+	if changed {
+		after, err = x.users(ctx)
+	}
+	reports := make([]result, 0, len(desired.Entries))
+	for _, item := range desired.Entries {
+		status := "error"
+		existing, exists := after[item.email()]
+		if err == nil {
+			if item.active(time.Now()) {
+				if exists && existing.ID == item.UUID && existing.Type == "xray.proxy.vless.Account" && existing.Flow == desired.Flow {
+					status = "ready"
+				}
+			} else if !exists {
+				status = "removed"
+			}
+		}
+		if item.Reported != status {
+			reports = append(reports, result{UserID: item.UserID, Version: item.Version, Status: status})
+		}
+	}
+	return reports
+}
+
+type agent struct {
+	base    *url.URL
+	key     string
+	nodeID  string
+	file    string
+	xray    xray
+	http    *http.Client
+	desired *state
+}
+
+func (a *agent) request(ctx context.Context, method, path string, input, output any) error {
+	var body io.Reader
+	if input != nil {
+		data, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
+	}
+	endpoint := a.base.ResolveReference(&url.URL{Path: "/api/v1/agent/" + path})
+	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.key)
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	response, err := a.http.Do(req)
+	if err != nil {
+		return errors.New("panel unavailable")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("panel status %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxStateBytes+1))
+	if err != nil || len(data) > maxStateBytes || json.Unmarshal(data, output) != nil {
+		return errors.New("invalid panel response")
+	}
+	return nil
+}
+
+func (a *agent) validate(next state) error {
+	if next.NodeID != a.nodeID || next.Inbound != a.xray.inbound || next.Entries == nil || next.Generation < 0 ||
+		(next.Flow != "" && next.Flow != "xtls-rprx-vision") {
+		return errors.New("unexpected node state")
+	}
+	entries := make(map[string]entry, len(next.Entries))
+	for _, item := range next.Entries {
+		if !uuidPattern.MatchString(item.UserID) || !uuidPattern.MatchString(item.UUID) || item.Version < 1 {
+			return errors.New("invalid assignment")
+		}
+		if _, exists := entries[item.UserID]; exists {
+			return errors.New("duplicate assignment")
+		}
+		entries[item.UserID] = item
+	}
+	if a.desired == nil {
+		return nil
+	}
+	if next.Generation < a.desired.Generation || next.Flow != a.desired.Flow {
+		return errors.New("stale or conflicting node state")
+	}
+	for _, old := range a.desired.Entries {
+		current, exists := entries[old.UserID]
+		if !exists || current.Version < old.Version || current.UUID != old.UUID {
+			return errors.New("stale or conflicting assignment")
+		}
+		if current.Version == old.Version && (current.Active != old.Active ||
+			(current.Active && !sameDeadline(current.ExpiresAt, old.ExpiresAt))) {
+			return errors.New("assignment changed without a new version")
+		}
+	}
+	return nil
+}
+
+func sameDeadline(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func (a *agent) refresh(ctx context.Context) error {
+	var next state
+	if err := a.request(ctx, http.MethodGet, "state", nil, &next); err != nil {
+		return err
+	}
+	if err := a.validate(next); err != nil {
+		return err
+	}
+	if a.desired == nil || next.Generation != a.desired.Generation {
+		if err := store(a.file, next); err != nil {
+			return errors.New("could not save node state")
+		}
+	}
+	a.desired = &next
+	return nil
+}
+
+func store(path string, value state) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	err = json.NewEncoder(file).Encode(value)
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func (a *agent) sendReports(ctx context.Context, reports []result) error {
+	for {
+		size := min(len(reports), 25)
+		chunk := reports[:size]
+		if chunk == nil {
+			chunk = []result{}
+		}
+		var response struct {
+			Applied []bool `json:"applied"`
+		}
+		err := a.request(ctx, http.MethodPost, "report", struct {
+			Entries []result `json:"entries"`
+		}{chunk}, &response)
+		if err != nil {
+			return err
+		}
+		if len(response.Applied) != size {
+			return errors.New("invalid acknowledgement")
+		}
+		for i, applied := range response.Applied {
+			if applied {
+				for j := range a.desired.Entries {
+					if a.desired.Entries[j].UserID == chunk[i].UserID {
+						a.desired.Entries[j].Reported = chunk[i].Status
+						break
+					}
+				}
+			}
+		}
+		reports = reports[size:]
+		if len(reports) == 0 {
+			return nil
+		}
+	}
+}
+
+func (a *agent) waitDuration() time.Duration {
+	now := time.Now()
+	delay := 30 * time.Second
+	if a.desired != nil {
+		for _, item := range a.desired.Entries {
+			if item.active(now) && item.ExpiresAt != nil {
+				delay = min(delay, time.UnixMilli(*item.ExpiresAt).Sub(now))
+			}
+		}
+	}
+	return delay
+}
+
+func (a *agent) run(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(a.file), 0700); err != nil {
+		return errors.New("state directory unavailable")
+	}
+	lock, err := os.OpenFile(a.file+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return errors.New("state lock unavailable")
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("another agent is using this state directory")
+	}
+	cached, err := os.ReadFile(a.file)
+	if err == nil {
+		var previous state
+		if len(cached) > maxStateBytes || json.Unmarshal(cached, &previous) != nil || a.validate(previous) != nil {
+			return errors.New("invalid local state")
+		}
+		a.desired = &previous
+	} else if !os.IsNotExist(err) {
+		return errors.New("state unavailable")
+	}
+	for ctx.Err() == nil {
+		// Process elapsed deadlines before a network request can delay removal.
+		if a.desired != nil {
+			expired := state{Flow: a.desired.Flow}
+			for _, item := range a.desired.Entries {
+				if item.Active && !item.active(time.Now()) {
+					expired.Entries = append(expired.Entries, item)
+				}
+			}
+			_ = a.xray.reconcile(ctx, expired)
+		}
+		if err := a.refresh(ctx); err != nil {
+			log.Print("sync: ", err)
+			if a.desired != nil {
+				_ = a.xray.reconcile(ctx, *a.desired)
+			}
+		} else {
+			results := a.xray.reconcile(ctx, *a.desired)
+			if err := a.sendReports(ctx, results); err != nil {
+				log.Print("report: ", err)
+			}
+		}
+		timer := time.NewTimer(a.waitDuration())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return nil
+}
+
+func main() {
+	base, err := url.Parse(os.Getenv("AIRONET_PANEL"))
+	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" ||
+		(base.Path != "" && base.Path != "/") || base.Hostname() == "" {
+		log.Fatal("invalid AIRONET_PANEL origin")
+	}
+	ip := net.ParseIP(base.Hostname())
+	if base.Scheme != "https" && !(base.Scheme == "http" && ip != nil && ip.IsLoopback()) {
+		log.Fatal("AIRONET_PANEL requires HTTPS")
+	}
+	addr := os.Getenv("XRAY_API")
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		log.Fatal("XRAY_API must be a loopback address and port")
+	}
+	a := agent{
+		base: base, key: os.Getenv("AIRONET_AGENT_KEY"), nodeID: os.Getenv("AIRONET_NODE_ID"),
+		file: filepath.Join(os.Getenv("AIRONET_STATE_DIR"), "state.json"),
+		xray: xray{binary: os.Getenv("XRAY_BIN"), address: addr, inbound: os.Getenv("XRAY_INBOUND")},
+		http: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+	}
+	if !keyPattern.MatchString(a.key) || !uuidPattern.MatchString(a.nodeID) || a.xray.inbound == "" ||
+		!filepath.IsAbs(a.xray.binary) || !filepath.IsAbs(a.file) {
+		log.Fatal("missing or invalid agent settings")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := a.run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}

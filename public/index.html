@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aironet</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">A</span><strong>Aironet</strong></div>
+    <nav aria-label="Управление">
+      <button type="button" class="nav" data-page="users" aria-current="page">Пользователи</button>
+      <button type="button" class="nav" data-page="nodes">Серверы</button>
+      <button type="button" class="nav" data-page="audit">Журнал</button>
+    </nav>
+  </aside>
+  <main>
+    <header class="page-header">
+      <div><h1 id="page-title">Пользователи</h1><p id="page-note">Доступ к узлам Xray и ссылки для клиентов.</p></div>
+      <button type="button" class="primary" id="create">Добавить пользователя</button>
+    </header>
+    <p id="message" role="status" hidden></p>
+    <section id="metrics" class="metrics" aria-label="Сводка"></section>
+    <section class="surface" id="list"></section>
+  </main>
+  <dialog id="dialog">
+    <div class="dialog-header"><h2 id="dialog-title"></h2><button class="close" type="button" aria-label="Закрыть">×</button></div>
+    <form id="form"><div id="fields"></div><p id="form-message" role="alert" hidden></p><footer id="actions"></footer></form>
+  </dialog>
+</body>
+</html>

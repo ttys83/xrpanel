@@ -1,0 +1,116 @@
+import { HttpError } from './security';
+
+export const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+type JsonObject = Record<string, unknown>;
+const marker = '{{UUID}}';
+const transports = new Set(['tcp', 'raw']);
+const forbiddenKeys = new Set([
+  'privatekey', 'passwords', 'clients', 'accounts', 'certificates',
+  'certificatefile', 'keyfile', 'sslkeylog', 'log', 'api',
+  'stats', 'metrics', 'reverse', 'observatory', 'burstobservatory',
+]);
+
+export function object(value: unknown): JsonObject {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  return value as JsonObject;
+}
+
+function checkValues(value: unknown, depth = 0) {
+  if (depth > 20) throw new HttpError(400, 'invalid_template');
+  if (Array.isArray(value)) {
+    for (const entry of value) checkValues(entry, depth + 1);
+  } else if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      const lower = key.toLowerCase();
+      if (forbiddenKeys.has(lower) || ['__proto__', 'constructor', 'prototype'].includes(lower)) {
+        throw new HttpError(400, 'invalid_template');
+      }
+      checkValues(entry, depth + 1);
+    }
+  }
+}
+
+function inspectProfile(profile: JsonObject, transport: string) {
+  checkValues(profile);
+  if (!Array.isArray(profile.outbounds) || profile.outbounds.length !== 1) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  const outbound = object(profile.outbounds[0]);
+  const stream = object(outbound.streamSettings);
+  const settings = object(outbound.settings);
+  if (outbound.protocol !== 'vless') throw new HttpError(400, 'invalid_template');
+  const reality = transport === 'reality';
+  if (reality ? stream.security !== 'reality' || !transports.has(String(stream.network))
+    : stream.security !== 'tls' || stream.network !== 'xhttp') throw new HttpError(400, 'invalid_transport');
+
+  if ('dialerProxy' in object(stream.sockopt ?? {}) || 'proxySettings' in outbound) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  const security = object(reality ? stream.realitySettings : stream.tlsSettings);
+  if (security.allowInsecure === true || typeof security.serverName !== 'string' || !security.serverName) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  if (reality) {
+    // Current Xray calls the client-side public key "password". Older clients also use "publicKey".
+    if (typeof (security.password ?? security.publicKey) !== 'string' || !(security.password ?? security.publicKey)) {
+      throw new HttpError(400, 'invalid_template');
+    }
+  }
+
+  let user: JsonObject;
+  if (Array.isArray(settings.vnext)) {
+    if (settings.vnext.length !== 1 || 'address' in settings || 'id' in settings) {
+      throw new HttpError(400, 'invalid_template');
+    }
+    const endpoint = object(settings.vnext[0]);
+    validateAddress(endpoint);
+    if (!Array.isArray(endpoint.users) || endpoint.users.length !== 1) throw new HttpError(400, 'invalid_template');
+    user = object(endpoint.users[0]);
+  } else {
+    validateAddress(settings);
+    user = settings;
+  }
+  if (user.id !== marker || user.encryption !== 'none' || 'email' in user) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  const flow = user.flow ?? '';
+  if (flow !== '' && (flow !== 'xtls-rprx-vision' || !reality)) throw new HttpError(400, 'invalid_template');
+
+  if ('inbounds' in profile) {
+    if (!Array.isArray(profile.inbounds) || profile.inbounds.length > 2) throw new HttpError(400, 'invalid_template');
+    for (const value of profile.inbounds) {
+      const inbound = object(value);
+      if (!['socks', 'http'].includes(String(inbound.protocol)) || inbound.listen !== '127.0.0.1') {
+        throw new HttpError(400, 'invalid_template');
+      }
+    }
+  }
+  const document = JSON.stringify(profile);
+  if (document.length > 16384 || document.split(marker).length !== 2) {
+    throw new HttpError(400, 'invalid_template');
+  }
+  return { document, flow };
+}
+
+function validateAddress(endpoint: JsonObject) {
+  if (typeof endpoint.address !== 'string' || !endpoint.address || /[\s/?#@]/.test(endpoint.address)
+    || !Number.isInteger(endpoint.port) || Number(endpoint.port) < 1 || Number(endpoint.port) > 65535) {
+    throw new HttpError(400, 'invalid_template');
+  }
+}
+
+export function templates(onexray: unknown, happ: unknown, transport: string) {
+  const one = inspectProfile(object(onexray), transport);
+  const other = inspectProfile(object(happ), transport);
+  if (one.flow !== other.flow) throw new HttpError(400, 'mismatched_flow');
+  return { one: one.document, happ: other.document, flow: one.flow };
+}
+
+export function render(template: string, credential: string, label: string) {
+  if (!uuidPattern.test(credential)) throw new Error('Invalid stored credential');
+  const profile = JSON.parse(template.replace(marker, credential)) as JsonObject;
+  profile.remarks = 'Aironet | ' + label;
+  return profile;
+}

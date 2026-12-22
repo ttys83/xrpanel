@@ -1,0 +1,24 @@
+[Unit]
+Description=Aironet Xray subscription agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=aironet
+StateDirectoryMode=0700
+Environment=AIRONET_STATE_DIR=/var/lib/aironet
+EnvironmentFile=/etc/aironet/agent.env
+ExecStart=/usr/local/bin/aironet-agent
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
