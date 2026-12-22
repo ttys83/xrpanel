@@ -21,10 +21,20 @@ docker compose logs -f server
 
 ### Публикация через Compose
 
-Для облачных команд передай `CLOUDFLARE_API_TOKEN` и `CLOUDFLARE_ACCOUNT_ID` через окружение терминала. Используй токен с правами на Workers Scripts и D1 в нужном аккаунте. Сервис `cloudflare` запускается отдельной командой и получает только переменные Cloudflare и файлы, необходимые Wrangler.
+Войди через Wrangler. Если ранее передавал `CLOUDFLARE_API_TOKEN`, убери его из окружения терминала перед входом и последующими командами, чтобы Wrangler использовал OAuth.
 
 ```sh
-docker compose run --rm --build cloudflare whoami
+unset CLOUDFLARE_API_TOKEN
+mkdir -p -m 700 .wrangler/docker-auth
+docker compose run --rm --build cloudflare login --device --browser=false --use-keyring=false
+```
+
+Открой ссылку из терминала в браузере на Mac, подтверди код и дождись завершения команды. Wrangler сохранит сессию в `./.wrangler/docker-auth`. Этот каталог исключён из Git и доступен только сервису `cloudflare`. Чтобы выйти, выполни `docker compose run --rm cloudflare logout`.
+
+Для автоматизации по-прежнему можно передать `CLOUDFLARE_API_TOKEN` с правами на Workers Scripts и D1. Если у тебя несколько аккаунтов, задай `CLOUDFLARE_ACCOUNT_ID` для нужного аккаунта. Перед созданием базы проверь, под кем выполнен вход:
+
+```sh
+docker compose run --rm cloudflare whoami
 docker compose run --rm cloudflare d1 create aironet
 ```
 

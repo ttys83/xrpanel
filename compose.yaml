@@ -43,3 +43,4 @@ services:
       - ./migrations:/app/migrations:ro
       - ./wrangler.jsonc:/app/wrangler.jsonc:ro
       - ./tsconfig.json:/app/tsconfig.json:ro
+      - ./.wrangler/docker-auth:/root/.config/.wrangler
