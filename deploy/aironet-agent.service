@@ -1,5 +1,5 @@
 [Unit]
-Description=Aironet Xray subscription agent
+Description=xrpanel Xray subscription agent
 Wants=network-online.target
 After=network-online.target
 

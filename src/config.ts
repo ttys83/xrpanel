@@ -111,6 +111,6 @@ export function templates(onexray: unknown, happ: unknown, transport: string) {
 export function render(template: string, credential: string, label: string) {
   if (!uuidPattern.test(credential)) throw new Error('Invalid stored credential');
   const profile = JSON.parse(template.replace(marker, credential)) as JsonObject;
-  profile.remarks = 'Aironet | ' + label;
+  profile.remarks = 'xrpanel | ' + label;
   return profile;
 }

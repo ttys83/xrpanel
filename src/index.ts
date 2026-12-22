@@ -26,7 +26,7 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
     const profiles = await Promise.all(rows.map(async row =>
       render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label)));
-    const headers: Record<string, string> = { 'profile-title': 'Aironet' };
+    const headers: Record<string, string> = { 'profile-title': 'xrpanel' };
     if (format === 'happ') headers['profile-update-interval'] = '1';
     return reply(profiles, 200, headers);
   }
@@ -87,7 +87,7 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) {
         const headers = local && error.code === 'login_required'
-          ? { 'WWW-Authenticate': 'Basic realm="Aironet local"' } : undefined;
+          ? { 'WWW-Authenticate': 'Basic realm="xrpanel local"' } : undefined;
         return reply({ error: error.code }, error.status, headers);
       }
       return reply({ error: 'service_unavailable' }, 503);

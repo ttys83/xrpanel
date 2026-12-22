@@ -1,3 +1,3 @@
-module aironet/agent
+module xrpanel/agent
 
 go 1.26.0

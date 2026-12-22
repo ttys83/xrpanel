@@ -1,12 +1,12 @@
-x-aironet: &aironet
-  image: aironet-wrangler:local
+x-xrpanel: &xrpanel
+  image: xrpanel-wrangler:local
   build:
     context: .
   init: true
 
 services:
   server:
-    <<: *aironet
+    <<: *xrpanel
     ports:
       - "127.0.0.1:${AIRONET_PORT:-8787}:8787"
     command:
@@ -30,7 +30,7 @@ services:
       - ./.wrangler/docker-state:/state
 
   cloudflare:
-    <<: *aironet
+    <<: *xrpanel
     profiles: [deploy]
     entrypoint: [./node_modules/.bin/wrangler]
     command: [--help]

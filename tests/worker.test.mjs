@@ -112,7 +112,9 @@ test('D1 lifecycle, access isolation, partial subscription, expiry and hostile i
   assert.deepEqual((await report(a, first.id, 1, 'ready')).data.applied, [true]);
   const one = await sub(first.token);
   assert.equal(one.status, 200);
+  assert.equal(one.headers.get('profile-title'), 'xrpanel');
   assert.equal(one.data.length, 1);
+  assert.equal(one.data[0].remarks, 'xrpanel | test-reality');
   assert.equal(one.data[0].outbounds[0].settings.vnext[0].users[0].id, aState.entries[0].uuid);
   assert.equal(one.data[0].inbounds, undefined);
   const happ = await sub(first.token, 'happ');
