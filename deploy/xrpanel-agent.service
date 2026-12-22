@@ -6,11 +6,11 @@ After=network-online.target
 [Service]
 Type=simple
 DynamicUser=yes
-StateDirectory=aironet
+StateDirectory=xrpanel
 StateDirectoryMode=0700
-Environment=AIRONET_STATE_DIR=/var/lib/aironet
-EnvironmentFile=/etc/aironet/agent.env
-ExecStart=/usr/local/bin/aironet-agent
+Environment=XRPANEL_STATE_DIR=/var/lib/xrpanel
+EnvironmentFile=/etc/xrpanel/agent.env
+ExecStart=/usr/local/bin/xrpanel-agent
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes

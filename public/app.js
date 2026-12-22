@@ -331,8 +331,8 @@ function nodeDialog() {
 
 function showKey(result) {
   open('Ключ агента');
-  const id = field('AIRONET_NODE_ID', 'text', result.id);
-  const key = field('AIRONET_AGENT_KEY', 'text', result.key);
+  const id = field('XRPANEL_NODE_ID', 'text', result.id);
+  const key = field('XRPANEL_AGENT_KEY', 'text', result.key);
   id.readOnly = key.readOnly = true;
   fields.append(node('p', 'Ключ показывается один раз. Сохрани его в окружении агента.'));
   copyButton(id, 'Копировать ID');

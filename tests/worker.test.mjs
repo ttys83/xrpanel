@@ -14,7 +14,7 @@ const origin = 'http://127.0.0.1';
 const adminHeader = 'Basic ' + Buffer.from('admin:local-test').toString('base64');
 const root = '/api/v1/admin/';
 const uuid = /^[a-f0-9-]{36}$/;
-const binaryPaths = [process.env.AIRONET_TEST_XRAY, process.env.AIRONET_TEST_AGENT];
+const binaryPaths = [process.env.XRPANEL_TEST_XRAY, process.env.XRPANEL_TEST_AGENT];
 let mf, db;
 
 const profile = {
@@ -27,7 +27,7 @@ const profile = {
 };
 const xhttp = structuredClone(profile);
 xhttp.outbounds[0].streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example' },
-  xhttpSettings: { path: '/aironet-test' } };
+  xhttpSettings: { path: '/xrpanel-test' } };
 const manualId = '00000000-0000-4000-8000-000000000001';
 
 before(async () => {
@@ -35,7 +35,7 @@ before(async () => {
   mf = new Miniflare(convertV4MiniflareOptions({
     modules: [{ type: 'ESModule', path: path.join(cwd, 'entry.js'), contents: bundle.outputFiles[0].text }],
     compatibilityDate: '2026-12-01',
-    d1Databases: { DB: 'aironet-tests' },
+    d1Databases: { DB: 'xrpanel-tests' },
     bindings: {
       DATA_KEY_V1: Buffer.alloc(32, 11).toString('base64'), LOCAL_ADMIN_PASSWORD: 'local-test',
       ADMIN_HOST: 'admin.example', PUBLIC_HOST: 'sub.example', ACCESS_ISSUER: '', ACCESS_AUDIENCE: '', ADMIN_EMAILS: '',
@@ -234,10 +234,10 @@ test('real Xray and agent: add, block, preserve manual user, restart and expire 
         await execute(xray, ['run', '-test', '-c', testConfig]);
       }
       function startCore() { return spawn(xray, ['run', '-c', configPath], { stdio: 'ignore' }); }
-      function startDaemon() {
+      function startDaemon(prefix = 'XRPANEL') {
         return spawn(agent, [], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env,
-          AIRONET_PANEL: 'http://127.0.0.1:' + proxyPort,
-          AIRONET_AGENT_KEY: n.key, AIRONET_NODE_ID: n.id, AIRONET_STATE_DIR: directory,
+          [prefix + '_PANEL']: 'http://127.0.0.1:' + proxyPort, [prefix + '_AGENT_KEY']: n.key,
+          [prefix + '_NODE_ID']: n.id, [prefix + '_STATE_DIR']: directory,
           XRAY_BIN: xray, XRAY_API: apiAddress, XRAY_INBOUND: 'vless',
         } });
       }
@@ -248,10 +248,11 @@ test('real Xray and agent: add, block, preserve manual user, restart and expire 
       const present = entries => entries.some(user => user.account?.id === item.uuid);
       core = startCore();
       await eventually(async () => (await users()).some(user => user.account?.id === manualId));
-      daemon = startDaemon();
+      daemon = startDaemon('AIRONET');
       await eventually(async () => (await sub(u.token)).status === 200);
       assert.equal((await sub(blocked.token)).status, 200);
-      assert.ok(present(await users()));
+      assert.equal((await users()).find(user => user.account?.id === item.uuid)?.email,
+        'aironet.' + u.id + '@managed.invalid');
       assert.equal((await admin('users/' + blocked.id, 'PATCH', {
         ...blocked.body, enabled: false, version: 1,
       })).status, 200);

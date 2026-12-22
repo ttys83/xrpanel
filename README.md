@@ -17,7 +17,9 @@ docker compose up --build -d
 docker compose logs -f server
 ```
 
-Контейнер применит миграции к локальной D1. Панель открывается на [127.0.0.1:8787](http://127.0.0.1:8787), логин `admin`, пароль из `.dev.vars`. Для другого порта задай `AIRONET_PORT` при запуске. Исходники и конфигурация подключаются из папки проекта через bind mounts. Локальная D1 хранится в `./.wrangler/docker-state` и сохраняется после `docker compose down`. Зависимости устанавливаются в образ.
+Контейнер применит миграции к локальной D1. Панель открывается на [127.0.0.1:8787](http://127.0.0.1:8787), логин `admin`, пароль из `.dev.vars`. Для другого порта задай `XRPANEL_PORT` при запуске. Исходники и конфигурация подключаются из папки проекта через bind mounts. Локальная D1 хранится в `./.wrangler/docker-state` и сохраняется после `docker compose down`. Зависимости устанавливаются в образ.
+
+Если предыдущий стек запущен под именем `aironet`, сначала останови его через `docker compose -p aironet down`. Запусти `xrpanel` из той же папки с прежним `.dev.vars`, чтобы открыть существующую D1 с тем же ключом. Переменная `AIRONET_PORT` по-прежнему поддерживается.
 
 ### Публикация через Compose
 
@@ -55,7 +57,7 @@ docker compose run --rm cloudflare secret put DATA_KEY_V1
 
 ```sh
 npm ci
-cp .dev.vars.example .dev.vars
+test -f .dev.vars || cp .dev.vars.example .dev.vars
 ```
 
 Заполни `DATA_KEY_V1` значением `openssl rand -base64 32` и задай ASCII-пароль в `LOCAL_ADMIN_PASSWORD`. Запусти миграции и Worker.
@@ -71,8 +73,8 @@ npm run dev
 npm run check
 npm test
 mkdir -p bin
-(cd agent && CGO_ENABLED=0 go build -buildvcs=false -trimpath -o ../bin/aironet-agent .)
-AIRONET_TEST_XRAY=/path/to/xray AIRONET_TEST_AGENT="$PWD/bin/aironet-agent" npm test
+(cd agent && CGO_ENABLED=0 go build -buildvcs=false -trimpath -o ../bin/xrpanel-agent .)
+XRPANEL_TEST_XRAY=/path/to/xray XRPANEL_TEST_AGENT="$PWD/bin/xrpanel-agent" npm test
 ```
 
 Тест с двумя переменными запускает реальный Xray на loopback. Он проверяет выдачу UUID, сохранение вручную добавленной записи, восстановление после перезапуска при недоступной панели и локальное истечение срока. Для обоих транспортов отдельно проверяется разбор клиентских конфигураций ядром Xray.
@@ -104,10 +106,12 @@ AIRONET_TEST_XRAY=/path/to/xray AIRONET_TEST_AGENT="$PWD/bin/aironet-agent" npm 
 
    Выполни `xray run -test` для обоих JSON с временно подставленным синтетическим UUID. Если клиент требует локальный SOCKS или HTTP inbound, разрешён IPv4 loopback `127.0.0.1`. Для OneXray обычно используют его собственную адаптацию системного туннеля.
 
-3. Установи собранный бинарник в `/usr/local/bin/aironet-agent`, создай `/etc/aironet/agent.env` из [примера](deploy/agent.env.example) с доступом `0600` для root. Укажи выданные в панели ID и ключ агента, фактический путь к Xray и loopback-адрес. Установи [сервис systemd](deploy/aironet-agent.service) в `/etc/systemd/system/aironet-agent.service`, выполни `systemctl daemon-reload` и запусти сервис через `systemctl enable --now aironet-agent`. Состояние хранится в каталоге сервиса; для проверки синхронизации доступны время последнего контакта и статусы назначений.
+3. Установи собранный бинарник в `/usr/local/bin/xrpanel-agent`, создай `/etc/xrpanel/agent.env` из [примера](deploy/agent.env.example) с доступом `0600` для root. Укажи выданные в панели ID и ключ агента, фактический путь к Xray и loopback-адрес. Установи [сервис systemd](deploy/xrpanel-agent.service) в `/etc/systemd/system/xrpanel-agent.service`, выполни `systemctl daemon-reload` и запусти сервис через `systemctl enable --now xrpanel-agent`. Состояние хранится в `/var/lib/xrpanel`. Для проверки синхронизации доступны время последнего контакта и статусы назначений.
 4. Создай тестового пользователя и дождись «Доступ выдан». Пройди матрицу ниже. После успешного пилота повтори процесс на втором VPS с другим транспортом.
 
 Чтобы вывести узел из эксплуатации, сначала сними его назначения в панели и дождись статусов «Отключён». Затем останови сервис. Для отката изменений Xray используй резервную копию его конфига и снова проверь ручную учётную запись. Простая остановка агента сохраняет уже применённые UUID до перезапуска Xray или явного удаления.
+
+При обновлении ранее установленного `aironet-agent` можно заменить бинарник по прежнему пути и перезапустить существующий сервис. Новый бинарник поддерживает переменные `AIRONET_*` и продолжает работать с прежним файлом состояния и записями в Xray. Если заданы обе версии переменной, используется `XRPANEL_*`.
 
 ### Обновление и блокировка
 

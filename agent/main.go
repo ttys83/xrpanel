@@ -37,6 +37,7 @@ type entry struct {
 	Reported  string `json:"reported"`
 }
 
+// Keep the Xray account identifier stable across upgrades so revocation finds existing users.
 func (e entry) email() string { return "aironet." + e.UserID + "@managed.invalid" }
 
 func (e entry) active(now time.Time) bool {
@@ -404,15 +405,22 @@ func (a *agent) run(ctx context.Context) error {
 	return nil
 }
 
+func agentSetting(name string) string {
+	if value, ok := os.LookupEnv("XRPANEL_" + name); ok {
+		return value
+	}
+	return os.Getenv("AIRONET_" + name)
+}
+
 func main() {
-	base, err := url.Parse(os.Getenv("AIRONET_PANEL"))
+	base, err := url.Parse(agentSetting("PANEL"))
 	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" ||
 		(base.Path != "" && base.Path != "/") || base.Hostname() == "" {
-		log.Fatal("invalid AIRONET_PANEL origin")
+		log.Fatal("invalid XRPANEL_PANEL origin")
 	}
 	ip := net.ParseIP(base.Hostname())
 	if base.Scheme != "https" && !(base.Scheme == "http" && ip != nil && ip.IsLoopback()) {
-		log.Fatal("AIRONET_PANEL requires HTTPS")
+		log.Fatal("XRPANEL_PANEL requires HTTPS")
 	}
 	addr := os.Getenv("XRAY_API")
 	host, port, err := net.SplitHostPort(addr)
@@ -420,8 +428,8 @@ func main() {
 		log.Fatal("XRAY_API must be a loopback address and port")
 	}
 	a := agent{
-		base: base, key: os.Getenv("AIRONET_AGENT_KEY"), nodeID: os.Getenv("AIRONET_NODE_ID"),
-		file: filepath.Join(os.Getenv("AIRONET_STATE_DIR"), "state.json"),
+		base: base, key: agentSetting("AGENT_KEY"), nodeID: agentSetting("NODE_ID"),
+		file: filepath.Join(agentSetting("STATE_DIR"), "state.json"),
 		xray: xray{binary: os.Getenv("XRAY_BIN"), address: addr, inbound: os.Getenv("XRAY_INBOUND")},
 		http: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
