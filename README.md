@@ -2,6 +2,43 @@
 
 Aironet управляет отдельными UUID VLESS на существующих узлах Xray. Администратор назначает пользователю VPS, получает постоянные ссылки для OneXray и Happ и видит результат применения на каждом узле. Worker и D1 обслуживают только панель, подписки и обмен с агентами.
 
+## Docker Compose на Mac mini
+
+Установи и запусти Docker Desktop. Выполняй команды из папки с [compose.yaml](compose.yaml). Если файла `.dev.vars` ещё нет, скопируй шаблон:
+
+```sh
+test -f .dev.vars || cp .dev.vars.example .dev.vars
+```
+
+Для нового файла задай `DATA_KEY_V1` значением `openssl rand -base64 32` и укажи ASCII-пароль в `LOCAL_ADMIN_PASSWORD`. Запусти сервер:
+
+```sh
+docker compose up --build -d
+docker compose logs -f server
+```
+
+Контейнер применит миграции к локальной D1. Панель открывается на [127.0.0.1:8787](http://127.0.0.1:8787), логин `admin`, пароль из `.dev.vars`. Для другого порта задай `AIRONET_PORT` при запуске. Исходники и конфигурация подключаются из папки проекта через bind mounts. Локальная D1 хранится в `./.wrangler/docker-state` и сохраняется после `docker compose down`. Зависимости устанавливаются в образ.
+
+### Публикация через Compose
+
+Для облачных команд передай `CLOUDFLARE_API_TOKEN` и `CLOUDFLARE_ACCOUNT_ID` через окружение терминала. Используй токен с правами на Workers Scripts и D1 в нужном аккаунте. Сервис `cloudflare` запускается отдельной командой и получает только переменные Cloudflare и файлы, необходимые Wrangler.
+
+```sh
+docker compose run --rm --build cloudflare whoami
+docker compose run --rm cloudflare d1 create aironet
+```
+
+Если база уже создана, используй её идентификатор. Вставь идентификатор D1 в `wrangler.jsonc` и настрой Cloudflare Access по инструкции ниже. Затем проверь сборку перед публикацией:
+
+```sh
+docker compose run --rm cloudflare deploy --dry-run
+docker compose run --rm cloudflare d1 migrations apply DB --remote
+docker compose run --rm cloudflare deploy
+docker compose run --rm cloudflare secret put DATA_KEY_V1
+```
+
+Для опубликованного Worker используй отдельный ключ и сохрани его для восстановления D1. При первой публикации подключай рабочие домены после настройки Access и установки секрета. Команда `deploy` публикует код и статические файлы. Удалённая D1 получает схему из миграций, а данные с Mac mini остаются в локальной базе.
+
 ## Запуск локально
 
 Требуется Node.js 24 LTS. Для сборки Linux-агента нужен Go 1.26 или новее. Используй Xray с API `GetInboundUsers` и CLI `api inbounduser`, `adu`, `rmu`. Интеграционный тест рассчитан на Xray 26.11.9.

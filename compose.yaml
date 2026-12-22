@@ -1,0 +1,45 @@
+x-aironet: &aironet
+  image: aironet-wrangler:local
+  build:
+    context: .
+  init: true
+
+services:
+  server:
+    <<: *aironet
+    ports:
+      - "127.0.0.1:${AIRONET_PORT:-8787}:8787"
+    command:
+      - sh
+      - -ec
+      - |
+        ./node_modules/.bin/wrangler d1 migrations apply DB --local --persist-to /state
+        exec ./node_modules/.bin/wrangler dev --local --ip 0.0.0.0 --port 8787 --persist-to /state
+    volumes:
+      - ./src:/app/src:ro
+      - ./public:/app/public:ro
+      - ./migrations:/app/migrations:ro
+      - ./wrangler.jsonc:/app/wrangler.jsonc:ro
+      - ./tsconfig.json:/app/tsconfig.json:ro
+      - type: bind
+        source: ./.dev.vars
+        target: /app/.dev.vars
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./.wrangler/docker-state:/state
+
+  cloudflare:
+    <<: *aironet
+    profiles: [deploy]
+    entrypoint: [./node_modules/.bin/wrangler]
+    command: [--help]
+    environment:
+      - CLOUDFLARE_API_TOKEN
+      - CLOUDFLARE_ACCOUNT_ID
+    volumes:
+      - ./src:/app/src:ro
+      - ./public:/app/public:ro
+      - ./migrations:/app/migrations:ro
+      - ./wrangler.jsonc:/app/wrangler.jsonc:ro
+      - ./tsconfig.json:/app/tsconfig.json:ro
