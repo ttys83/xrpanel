@@ -12,6 +12,8 @@ body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 220px
 .sidebar { background: #142338; color: #f1f5ff; padding: 28px 18px; }
 .brand { display: flex; align-items: center; gap: 12px; font-size: 24px; padding: 0 8px; margin-bottom: 36px; letter-spacing: -.03em; }
 .brand-mark { display: grid; place-items: center; width: 35px; aspect-ratio: 1; background: #dbe8ff; color: #1d4f9e; border-radius: 10px; font-size: 20px; font-weight: 750; }
+.brand-label { display: grid; gap: 3px; line-height: 1; }
+.brand-version { color: #bdcbe0; font-size: 12px; letter-spacing: 0; }
 nav { display: grid; gap: 7px; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: white; color: #162538; font-weight: 600; }
