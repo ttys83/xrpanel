@@ -114,7 +114,9 @@ export async function previewRouteSet(env: Env, input: Record<string, unknown>) 
   const template = node[input.format];
   if (!canRoute(template)) throw new HttpError(409, 'routing_conflict');
   const rules = readRules(input);
-  const { proxyTag, directTag, routing, inbounds } = compileRouting(object(JSON.parse(template)), rules, input.format === 'onexray');
+  const { proxyTag, directTag, routing, inbounds } = compileRouting(
+    object(JSON.parse(template)), rules, input.format === 'onexray' ? 'tun' : undefined,
+  );
   return { default_outbound: proxyTag, direct_outbound: directTag, routing,
     inbounds: inbounds?.map(({ tag, protocol, sniffing }) => ({ tag, protocol, sniffing })) ?? [],
     geodata_version: rules.geosite.length || rules.geoip.length ? catalog().version : null };

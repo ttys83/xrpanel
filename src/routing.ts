@@ -91,15 +91,18 @@ export function canRoute(template: string) {
     && (routing.rules === undefined || (Array.isArray(routing.rules) && routing.rules.length === 0)));
 }
 
-function sniffingInbounds(profile: Record<string, unknown>, explicitTun: boolean, hasDomains: boolean): Record<string, unknown>[] | undefined {
+type FallbackInbound = 'tun' | 'socks';
+
+function sniffingInbounds(
+  profile: Record<string, unknown>, fallback: FallbackInbound | undefined, hasDomains: boolean,
+): Record<string, unknown>[] | undefined {
   const inbounds = profile.inbounds as Record<string, unknown>[] | undefined;
   if (!hasDomains) return inbounds;
   if (!inbounds?.length) {
-    // OneXray adapts tunIn by default. Happ Desktop can opt in when using Xray TUN.
-    return explicitTun
-      ? [{ protocol: 'tun', tag: 'tunIn', settings: {},
-        sniffing: { enabled: true, routeOnly: true, destOverride: [...sniffingProtocols, 'fakedns'] } }]
-      : inbounds;
+    if (!fallback) return inbounds;
+    const sniffing = { enabled: true, routeOnly: true, destOverride: [...sniffingProtocols, 'fakedns'] };
+    if (fallback === 'tun') return [{ protocol: 'tun', tag: 'tunIn', settings: {}, sniffing }];
+    return [{ protocol: 'socks', tag: 'mixed', listen: '127.0.0.1', port: 10808, settings: { udp: true }, sniffing }];
   }
   return inbounds.map(inbound => {
     const sniffing = (inbound.sniffing ?? {}) as Record<string, unknown>;
@@ -109,7 +112,7 @@ function sniffingInbounds(profile: Record<string, unknown>, explicitTun: boolean
   });
 }
 
-export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, explicitTun: boolean) {
+export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, fallbackInbound?: FallbackInbound) {
   const vless = object((profile.outbounds as unknown[])[0]);
   const proxyTag = typeof vless.tag === 'string' && vless.tag ? vless.tag : 'xrpanel-proxy';
   const directTag = proxyTag === 'xrpanel-direct' ? 'xrpanel-direct-1' : 'xrpanel-direct';
@@ -123,7 +126,7 @@ export function compileRouting(profile: Record<string, unknown>, rules: RoutingR
     ],
   };
   return {
-    proxyTag, directTag, routing, inbounds: sniffingInbounds(profile, explicitTun, domains.length > 0),
+    proxyTag, directTag, routing, inbounds: sniffingInbounds(profile, fallbackInbound, domains.length > 0),
     outbounds: [{ ...vless, tag: proxyTag }, { protocol: 'freedom', tag: directTag }],
   };
 }
