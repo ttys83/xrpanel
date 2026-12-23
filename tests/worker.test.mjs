@@ -32,10 +32,12 @@ const manualId = '00000000-0000-4000-8000-000000000001';
 
 before(async () => {
   const bundle = await build({ entryPoints: ['src/index.ts'], bundle: true, write: false, format: 'esm', target: 'es2022' });
+  const index = await readFile('public/index.html', 'utf8');
   mf = new Miniflare(convertV4MiniflareOptions({
     modules: [{ type: 'ESModule', path: path.join(cwd, 'entry.js'), contents: bundle.outputFiles[0].text }],
     compatibilityDate: '2026-12-01',
     d1Databases: { DB: 'xrpanel-tests' },
+    serviceBindings: { ASSETS: () => new Response(index, { headers: { 'Content-Type': 'text/html' } }) },
     bindings: {
       DATA_KEY_V1: Buffer.alloc(32, 11).toString('base64'), LOCAL_ADMIN_PASSWORD: 'local-test',
       ADMIN_HOST: 'admin.example', PUBLIC_HOST: 'sub.example', ACCESS_ISSUER: '', ACCESS_AUDIENCE: '', ADMIN_EMAILS: '',
@@ -46,6 +48,14 @@ before(async () => {
   await db.batch(schema.split(';').map(part => part.trim()).filter(Boolean).map(part => db.prepare(part)));
 });
 after(async () => mf?.dispose());
+
+test('admin page displays the package version under the logo', async () => {
+  const { version } = JSON.parse(await readFile('package.json', 'utf8'));
+  const response = await mf.dispatchFetch(origin + '/', { headers: { Authorization: adminHeader } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.ok((await response.text()).includes('<span class="brand-version">v.' + version + '</span>'));
+});
 
 async function req(route, { method = 'GET', authorization, body, host = origin, originHeader } = {}) {
   const headers = {};

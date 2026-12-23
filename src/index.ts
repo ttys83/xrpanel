@@ -1,3 +1,4 @@
+import { version } from '../package.json';
 import { render } from './config';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
 import { addNode, addUser, nodeIdentity, overview, report, rotateNodeKey, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
@@ -68,6 +69,14 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+    if (path === '/' && response.ok) {
+      headers.delete('ETag');
+      headers.delete('Last-Modified');
+      headers.delete('Content-Length');
+      return new HTMLRewriter()
+        .on('.brand-version', { element: element => { element.setInnerContent('v.' + version); } })
+        .transform(new Response(response.body, { status: response.status, headers }));
+    }
     return new Response(response.body, { status: response.status, headers });
   }
   throw new HttpError(404, 'not_found');

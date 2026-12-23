@@ -2,6 +2,21 @@
 
 xrpanel управляет отдельными UUID VLESS на существующих узлах Xray. Администратор назначает пользователю VPS, получает постоянные ссылки для OneXray и Happ и видит результат применения на каждом узле. Worker и D1 обслуживают только панель, подписки и обмен с агентами.
 
+## Версии и релизы
+
+Номер берётся из `package.json` и отображается под логотипом панели. Исправления повышают последний разряд (`1.1.0 → 1.1.1`), новые функции и существенные улучшения — второй (`1.1.1 → 1.2.0`). Выпуски доступны в [GitHub Releases](https://github.com/ttys83/xrpanel/releases).
+
+После проверки и коммита изменений выполни в чистой ветке `main`:
+
+```sh
+npm version patch
+tag="v$(node -p 'require("./package.json").version')"
+git push --atomic origin main "refs/tags/$tag"
+gh release create "$tag" --verify-tag --generate-notes
+```
+
+Для существенного изменения используй `npm version minor`. Команда обновляет `package.json` и `package-lock.json`, создаёт коммит и тег. В опубликованной панели новый номер появится после развёртывания соответствующей версии Worker.
+
 ## Docker Compose на Mac mini
 
 Установи и запусти Docker Desktop. Выполняй команды из папки с [compose.yaml](compose.yaml). Если файла `.dev.vars` ещё нет, скопируй шаблон:
