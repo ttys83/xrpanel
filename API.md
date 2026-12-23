@@ -16,7 +16,7 @@
 | `PATCH /api/v1/admin/routes/{id}` | Те же поля и ожидаемый `version`. Возвращает `{id,version}` |
 | `DELETE /api/v1/admin/routes/{id}` | `{version}`. Возвращает `{id}` или `409`, если набор используется либо его версия устарела |
 | `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Возвращает `{default_outbound,direct_outbound,routing,inbounds,geodata_version}` без UUID. В `inbounds` входят теги, протоколы и настройки sniffing. При конфликте шаблона возвращает `409` |
-| `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. Для набора с категориями передаёт заголовок `routing` с адресами DAT. `400` при неверном формате, `404` при отсутствии доступа, `503` если готовых профилей нет |
+| `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. Для набора с категориями передаёт заголовок `routing` с адресами DAT. Только для `format=happ` можно передать `happ_tun=xray`, чтобы добавить `tunIn` при пустых входах и наличии доменных правил. `400` при неверном формате или параметре, `404` при отсутствии доступа, `503` если готовых профилей нет |
 | `GET /healthz` | `{ok:true}` |
 
 ## Агент

@@ -24,6 +24,11 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     if (formats.length !== 1 || (format !== 'onexray' && format !== 'happ')) {
       throw new HttpError(400, 'invalid_format');
     }
+    const happTun = url.searchParams.getAll('happ_tun');
+    if (happTun.length && (happTun.length !== 1 || happTun[0] !== 'xray' || format !== 'happ')) {
+      throw new HttpError(400, 'invalid_happ_tun');
+    }
+    const explicitTun = format === 'onexray' || happTun.length === 1;
     const rows = await subscriptionRows(env, match[1], format, Date.now());
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
     const rules = rows[0].route_rules === null ? null : JSON.parse(rows[0].route_rules) as RoutingRules;
@@ -31,7 +36,7 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
       if (rules && !canRoute(row.config)) throw new HttpError(503, 'routing_conflict');
       const profile = render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
       if (!rules) return profile;
-      const { routing, outbounds, inbounds } = compileRouting(profile, rules, format);
+      const { routing, outbounds, inbounds } = compileRouting(profile, rules, explicitTun);
       return { ...profile, routing, outbounds, inbounds };
     }));
     const headers: Record<string, string> = { 'profile-title': 'xrpanel' };

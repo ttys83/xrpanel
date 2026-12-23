@@ -263,6 +263,14 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
   const appManagedHapp = await sub(appManagedUser.token, 'happ');
   assert.equal(appManagedHapp.headers.get('sniffing-enable'), '1');
   assert.deepEqual(appManagedHapp.data[0].inbounds, []);
+  const withTun = await sub(appManagedUser.token, 'happ&happ_tun=xray');
+  assert.equal(withTun.status, 200);
+  assert.deepEqual(withTun.data[0], {
+    ...appManagedHapp.data[0],
+    inbounds: [{ ...preview.data.inbounds[0], settings: {} }],
+  });
+  assert.equal((await sub(appManagedUser.token, 'onexray&happ_tun=xray')).data.error, 'invalid_happ_tun');
+  assert.equal((await sub(appManagedUser.token, 'happ&happ_tun=other')).data.error, 'invalid_happ_tun');
 
   const happ = { ...profile, routing: { rules: [{ type: 'field', domain: ['domain:old.example'], outboundTag: 'proxy' }] } };
   const conflict = (await admin('nodes', 'POST', {
@@ -336,7 +344,10 @@ test('real Xray: GeoData loads and explicit routes use the expected exit',
         name: 'Проверка ядра', domains: ['direct.test', 'sniff-only.test'], ips: ['127.0.0.2/32', '::1/128'],
         geosite: ['private'], geoip: ['ca'],
       })).data;
-      const node = await register('routing-core');
+      const { data: node } = await admin('nodes', 'POST', {
+        label: 'routing-core', inbound: 'vless', transport: 'reality', onexray: profile,
+        happ: { ...profile, inbounds: [] },
+      });
       const user = (await admin('users', 'POST', {
         name: 'Проверка ядра', nodes: [node.id], enabled: true, expires_at: null, route_set_id: routeSet.id,
       })).data;
@@ -344,6 +355,7 @@ test('real Xray: GeoData loads and explicit routes use the expected exit',
       const one = (await sub(user.token)).data[0];
       await configuration('onexray', one);
       await configuration('happ', (await sub(user.token, 'happ')).data[0]);
+      await configuration('happ-tun', (await sub(user.token, 'happ&happ_tun=xray')).data[0]);
 
       const [targetPort, rangePort, ipv6Port, socksPort] = [
         await listen(targets[0]), await listen(targets[1], '127.0.0.2'), await listen(targets[2], '::1'),
