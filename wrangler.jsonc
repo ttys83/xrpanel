@@ -12,8 +12,8 @@
     "run_worker_first": true
   },
   "vars": {
-    "ADMIN_HOST": "admin-sub.aironet.cc",
-    "PUBLIC_HOST": "sub.aironet.cc",
+    "ADMIN_HOST": "admin.example.com",
+    "PUBLIC_HOST": "sub.example.com",
     "ACCESS_ISSUER": "",
     "ACCESS_AUDIENCE": "",
     "ADMIN_EMAILS": ""
