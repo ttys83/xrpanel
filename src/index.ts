@@ -1,7 +1,8 @@
 import { version } from '../package.json';
 import { render } from './config';
+import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
-import { addNode, addUser, nodeIdentity, overview, report, rotateNodeKey, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
+import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
 
 const securityHeaders = {
   'Cache-Control': 'private, no-store',
@@ -25,9 +26,17 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     }
     const rows = await subscriptionRows(env, match[1], format, Date.now());
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
-    const profiles = await Promise.all(rows.map(async row =>
-      render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label)));
+    const rules = rows[0].route_rules === null ? null : JSON.parse(rows[0].route_rules) as RoutingRules;
+    const profiles = await Promise.all(rows.map(async row => {
+      if (rules && !canRoute(row.config)) throw new HttpError(503, 'routing_conflict');
+      const profile = render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
+      if (!rules) return profile;
+      const { routing, outbounds } = compileRouting(profile, rules);
+      return { ...profile, routing, outbounds };
+    }));
     const headers: Record<string, string> = { 'profile-title': 'xrpanel' };
+    const routingHeader = rules && geoHeader(rules);
+    if (routingHeader) headers.routing = routingHeader;
     if (format === 'happ') headers['profile-update-interval'] = '1';
     return reply(profiles, 200, headers);
   }
@@ -56,6 +65,20 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
   }
   if (path === '/api/v1/admin/users' && request.method === 'POST') {
     return reply(await addUser(env, actor, await readObject(request)), 201);
+  }
+  if (path === '/api/v1/admin/routes/catalog' && request.method === 'GET') return reply(catalog());
+  if (path === '/api/v1/admin/routes/preview' && request.method === 'POST') {
+    return reply(await previewRouteSet(env, await readObject(request)));
+  }
+  if (path === '/api/v1/admin/routes' && request.method === 'POST') {
+    return reply(await saveRouteSet(env, actor, await readObject(request)), 201);
+  }
+  const routeSet = /^\/api\/v1\/admin\/routes\/([a-f0-9-]{36})$/.exec(path);
+  if (routeSet && request.method === 'PATCH') {
+    return reply(await saveRouteSet(env, actor, await readObject(request), routeSet[1]));
+  }
+  if (routeSet && request.method === 'DELETE') {
+    return reply(await deleteRouteSet(env, actor, routeSet[1], (await readObject(request)).version));
   }
   const user = /^\/api\/v1\/admin\/users\/([a-f0-9-]{36})(\/link)?$/.exec(path);
   if (user) {

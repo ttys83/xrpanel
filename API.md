@@ -4,14 +4,19 @@
 
 | Метод и путь | Данные |
 | --- | --- |
-| `GET /api/v1/admin/state` | `{nodes, users, assignments, audit, publicOrigin}` без секретов |
+| `GET /api/v1/admin/state` | `{nodes, users, assignments, audit, routeSets, publicOrigin}` без секретов. У наборов есть `rules`, `version` и `user_count` |
 | `POST /api/v1/admin/nodes` | `{label, inbound, transport, onexray, happ}`. Транспорт `reality` или `xhttp`. Возвращает `{id, key}` |
 | `POST /api/v1/admin/nodes/{id}/key` | Смена ключа агента, возвращает `{id, key}` |
-| `POST /api/v1/admin/users` | `{name, enabled, expires_at, nodes}`; срок допускает `null`, узлы передаются массивом ID. Возвращает `{id, token}` |
+| `POST /api/v1/admin/users` | `{name, enabled, expires_at, nodes, route_set_id?}`. Срок и набор допускают `null`, узлы передаются массивом ID. Возвращает `{id, token}` |
 | `PATCH /api/v1/admin/users/{id}` | Полное состояние, как при создании, плюс ожидаемый `version`. Возвращает `{id, version}` или `409` |
 | `GET /api/v1/admin/users/{id}/link` | Возвращает текущий `{token}` |
 | `POST /api/v1/admin/users/{id}/link` | Отзывает прежний URL, возвращает новый `{token}` |
-| `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. `400` при неверном формате, `404` при отсутствии доступа, `503` если готовых профилей нет |
+| `GET /api/v1/admin/routes/catalog` | `{version, geosite, geoip}` с доступными категориями |
+| `POST /api/v1/admin/routes` | `{name,domains,ips,geosite,geoip}`. Списки передаются массивами строк. Возвращает `{id,version}` |
+| `PATCH /api/v1/admin/routes/{id}` | Те же поля и ожидаемый `version`. Возвращает `{id,version}` |
+| `DELETE /api/v1/admin/routes/{id}` | `{version}`. Возвращает `{id}` или `409`, если набор используется либо его версия устарела |
+| `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Возвращает `{default_outbound,direct_outbound,routing,geodata_version}` без UUID. При конфликте шаблона возвращает `409` |
+| `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. Для набора с категориями передаёт заголовок `routing` с адресами DAT. `400` при неверном формате, `404` при отсутствии доступа, `503` если готовых профилей нет |
 | `GET /healthz` | `{ok:true}` |
 
 ## Агент

@@ -10,10 +10,12 @@ let state;
 let page = 'users';
 let search = '';
 let refreshVersion = 0;
+let routeCatalog;
 const date = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 const pages = {
   users: ['Пользователи', 'Доступ к узлам Xray и ссылки для клиентов.', 'Добавить пользователя'],
   nodes: ['Серверы', 'Узлы Xray, транспорты и состояние агентов.', 'Добавить сервер'],
+  routes: ['Маршруты', 'Выбранные адреса идут напрямую, остальной трафик — через VPS.', 'Добавить набор'],
   audit: ['Журнал', 'Последние изменения пользователей, ссылок и серверов.', ''],
 };
 const errors = {
@@ -29,6 +31,16 @@ const errors = {
   login_required: 'Для продолжения войди в панель.',
   admin_forbidden: 'Этому аккаунту доступ к панели закрыт.',
   body_too_large: 'Размер запроса слишком большой.',
+  invalid_route_domain: 'В списке доменов есть неверный адрес. Вводи домены без протокола и пути.',
+  invalid_route_ip: 'Проверь IPv4, IPv6 и длину маски CIDR.',
+  invalid_route_list: 'Проверь размер и формат списка маршрутов.',
+  unknown_geodata_category: 'Такой категории нет в выбранных базах GeoData.',
+  invalid_route_set: 'Выбери набор маршрутов из списка.',
+  empty_route_set: 'Добавь хотя бы один домен, сеть или категорию.',
+  route_set_missing: 'Набор маршрутов больше недоступен. Обнови список.',
+  route_set_name_exists: 'Набор с таким названием уже есть.',
+  route_set_in_use: 'Сначала сними этот набор у всех пользователей.',
+  routing_conflict: 'Один из шаблонов Xray уже содержит собственную маршрутизацию. Проверь шаблоны выбранных серверов.',
 };
 
 function node(tag, text, className) {
@@ -131,9 +143,10 @@ function userTable() {
     const description = node('div');
     const flag = active(user) ? 'Активен' : user.enabled ? 'Срок истёк' : 'Заблокирован';
     description.append(node('strong', user.name), node('span', flag, 'badge ' + (active(user) ? 'ready' : '')));
-    return [description, accesses, time(user.expires_at), buttons];
+    const routes = state.routeSets.find(set => set.id === user.route_set_id)?.name ?? 'Без маршрутов';
+    return [description, accesses, routes, time(user.expires_at), buttons];
   });
-  return table(['Пользователь', 'Доступ к узлам', 'Действует до', 'Действия'], rows, search ? 'Совпадений нет.' : 'Пользователей пока нет.');
+  return table(['Пользователь', 'Доступ к узлам', 'Маршруты', 'Действует до', 'Действия'], rows, search ? 'Совпадений нет.' : 'Пользователей пока нет.');
 }
 
 function render() {
@@ -171,6 +184,19 @@ function render() {
       time(server.last_seen), button('Сменить ключ', () => nodeKeyDialog(server)),
     ]);
     list.append(table(['Сервер', 'Inbound', 'Транспорт', 'Последний контакт', 'Агент'], rows, 'Добавь первый узел Xray.'));
+  } else if (page === 'routes') {
+    const rows = state.routeSets.map(set => {
+      const controls = node('div', undefined, 'row-actions');
+      controls.append(button('Изменить', () => routeSetDialog(set)));
+      const remove = button('Удалить', () => removeRouteSet(set));
+      if (set.user_count > 0) {
+        remove.disabled = true;
+        remove.title = 'Набор назначен пользователям';
+      }
+      controls.append(remove);
+      return [set.name, Object.values(set.rules).reduce((total, entries) => total + entries.length, 0), set.user_count, controls];
+    });
+    list.append(table(['Набор', 'Записей', 'Пользователей', 'Действия'], rows, 'Наборов маршрутов пока нет.'));
   } else {
     const actionLabels = {
       'node.created': 'Добавлен сервер',
@@ -180,6 +206,9 @@ function render() {
       'user.disabled': 'Пользователь заблокирован',
       'user.enabled': 'Пользователь разблокирован',
       'user.link_rotated': 'Сменена ссылка',
+      'route_set.created': 'Добавлен набор маршрутов',
+      'route_set.updated': 'Изменён набор маршрутов',
+      'route_set.deleted': 'Удалён набор маршрутов',
     };
     const rows = state.audit.map(event => [time(event.at), event.actor, actionLabels[event.action] ?? event.action,
       state.users.find(user => user.id === event.target)?.name ?? event.target]);
@@ -200,6 +229,7 @@ function field(label, kind, value = '') {
 function open(title) {
   $('#dialog-title').textContent = title;
   fields.replaceChildren();
+  fields.oninput = null;
   actions.replaceChildren();
   form.onsubmit = event => event.preventDefault();
   inform(formMessage, '');
@@ -238,6 +268,10 @@ function userDialog(user) {
   const expiry = field('Действует до (местное время)', 'datetime-local', expiryInput(user?.expires_at));
   const enabled = field(' Доступ включён ', 'checkbox');
   enabled.checked = user ? Boolean(user.enabled) : true;
+  const routeSet = field('Набор маршрутов', 'select');
+  routeSet.add(new Option('Без маршрутов', ''));
+  for (const set of state.routeSets) routeSet.add(new Option(set.name, set.id));
+  routeSet.value = user?.route_set_id ?? '';
   const box = node('fieldset');
   box.append(node('legend', 'Серверы'));
   const selected = new Set(state.assignments.filter(item => item.user_id === user?.id && item.selected).map(item => item.node_id));
@@ -257,10 +291,140 @@ function userDialog(user) {
     const response = await api(user ? 'users/' + user.id : 'users', user ? 'PATCH' : 'POST', {
       name: name.value, enabled: enabled.checked, expires_at: expiry.value ? new Date(expiry.value).getTime() : null,
       nodes: choices.filter(choice => choice.checked).map(choice => choice.value), version: user?.version,
+      route_set_id: routeSet.value || null,
     });
     await refresh();
     if (response.token) showLinks({ id: response.id, name: name.value }, response.token);
     else dialog.close();
+  });
+}
+
+function categoryPicker(label, kind, codes, selectedCodes, change) {
+  const group = node('fieldset', undefined, 'route-category');
+  const picker = node('div', undefined, 'route-picker');
+  const input = node('input');
+  input.placeholder = 'Найти категорию';
+  input.setAttribute('aria-label', label);
+  input.setAttribute('list', 'route-catalog-' + kind);
+  const options = node('datalist');
+  options.id = 'route-catalog-' + kind;
+  options.append(...codes.map(code => new Option(code, code)));
+  const allowed = new Set(codes);
+  const selected = new Set(selectedCodes);
+  const selection = node('div', undefined, 'route-selection');
+  function draw() {
+    selection.replaceChildren(...[...selected].map(code => {
+      const item = button(code + ' ×', () => {
+        selected.delete(code);
+        draw();
+        change();
+      });
+      item.setAttribute('aria-label', 'Удалить ' + label + ' ' + code);
+      return item;
+    }));
+  }
+  function add() {
+    const code = input.value.trim().toLowerCase();
+    if (!allowed.has(code)) {
+      inform(formMessage, errors.unknown_geodata_category);
+      return;
+    }
+    selected.add(code);
+    input.value = '';
+    inform(formMessage, '');
+    draw();
+    change();
+  }
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && input.value.trim()) {
+      event.preventDefault();
+      add();
+    }
+  });
+  picker.append(input, button('Добавить', add));
+  group.append(node('legend', label), picker, options, selection);
+  fields.append(group);
+  draw();
+  return selected;
+}
+
+async function routeSetDialog(set) {
+  open(set ? 'Изменить набор' : 'Добавить набор');
+  const loading = node('p', 'Загрузка каталога GeoData…');
+  fields.append(loading);
+  try {
+    routeCatalog ??= await api('routes/catalog');
+  } catch (error) {
+    if (loading.isConnected) inform(formMessage, error.message);
+    return;
+  }
+  if (!loading.isConnected || !dialog.open) return;
+  loading.remove();
+  const name = field('Название', 'text', set?.name);
+  name.required = true;
+  name.maxLength = 80;
+  fields.append(node('p', 'Назначено пользователям — ' + (set?.user_count ?? 0)
+    + '. Изменения появятся при обновлении подписки.', 'route-note'));
+  const domains = field('Домены (по одному на строку)', 'textarea', set?.rules.domains.join('\n'));
+  const ips = field('IPv4, IPv6 и CIDR (по одному на строку)', 'textarea', set?.rules.ips.join('\n'));
+  for (const input of [domains, ips]) {
+    input.spellcheck = false;
+    input.className = 'route-lines';
+  }
+  const output = node('pre', undefined, 'route-preview');
+  output.hidden = true;
+  output.setAttribute('aria-live', 'polite');
+  let previewRevision = 0;
+  const clearPreview = () => {
+    previewRevision += 1;
+    output.hidden = true;
+  };
+  fields.oninput = clearPreview;
+  const geosite = categoryPicker('GeoSite', 'geosite', routeCatalog.geosite, set?.rules.geosite, clearPreview);
+  const geoip = categoryPicker('GeoIP', 'geoip', routeCatalog.geoip, set?.rules.geoip, clearPreview);
+  fields.append(node('p', 'Базы GeoData ' + routeCatalog.version, 'route-note'));
+  const payload = () => ({
+    name: name.value, domains: domains.value.split(/\r?\n/), ips: ips.value.split(/\r?\n/),
+    geosite: [...geosite], geoip: [...geoip], version: set?.version,
+  });
+  if (state.nodes.length) {
+    const server = field('Сервер для просмотра', 'select');
+    for (const item of state.nodes) server.add(new Option(item.label, item.id));
+    const client = field('Клиент для просмотра', 'select');
+    client.add(new Option('OneXray', 'onexray'));
+    client.add(new Option('Happ', 'happ'));
+    const preview = button('Показать правила', async () => {
+      preview.disabled = true;
+      inform(formMessage, '');
+      clearPreview();
+      const currentPreview = previewRevision;
+      try {
+        const request = { ...payload(), node_id: server.value, format: client.value };
+        const result = await api('routes/preview', 'POST', request);
+        if (currentPreview !== previewRevision || !output.isConnected) return;
+        output.textContent = JSON.stringify(result, null, 2);
+        output.hidden = false;
+      } catch (error) {
+        if (output.isConnected && currentPreview === previewRevision) inform(formMessage, error.message);
+      } finally {
+        preview.disabled = false;
+      }
+    });
+    fields.append(preview, output);
+  }
+  submit('Сохранить', async () => {
+    await api(set ? 'routes/' + set.id : 'routes', set ? 'PATCH' : 'POST', payload());
+    await refresh();
+    dialog.close();
+  });
+}
+
+function removeRouteSet(set) {
+  open('Удалить набор «' + set.name + '»?');
+  submit('Удалить', async () => {
+    await api('routes/' + set.id, 'DELETE', { version: set.version });
+    await refresh();
+    dialog.close();
   });
 }
 
@@ -351,7 +515,8 @@ function nodeKeyDialog(server) {
 for (const nav of document.querySelectorAll('.nav')) {
   nav.addEventListener('click', () => { page = nav.dataset.page; render(); });
 }
-$('#create').addEventListener('click', () => page === 'users' ? userDialog() : nodeDialog());
+const createActions = { users: userDialog, nodes: nodeDialog, routes: routeSetDialog };
+$('#create').addEventListener('click', () => createActions[page]?.());
 $('.close').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => {
   fields.replaceChildren();

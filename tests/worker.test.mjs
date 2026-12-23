@@ -29,6 +29,11 @@ const xhttp = structuredClone(profile);
 xhttp.outbounds[0].streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example' },
   xhttpSettings: { path: '/xrpanel-test' } };
 const manualId = '00000000-0000-4000-8000-000000000001';
+const geoAssets = process.env.XRPANEL_TEST_GEODATA;
+const routeInput = {
+  name: 'Домашние маршруты', domains: ['Example.COM.', 'example.com', 'пример.рф'],
+  ips: ['127.0.0.2/32', '2001:0db8::/32'], geosite: ['private'], geoip: ['PRIVATE'],
+};
 
 before(async () => {
   const bundle = await build({ entryPoints: ['src/index.ts'], bundle: true, write: false, format: 'esm', target: 'es2022' });
@@ -46,6 +51,10 @@ before(async () => {
   db = await mf.getD1Database('DB');
   const schema = await readFile('migrations/0001_init.sql', 'utf8');
   await db.batch(schema.split(';').map(part => part.trim()).filter(Boolean).map(part => db.prepare(part)));
+  await db.prepare('INSERT INTO users (id,name,enabled,token_hash,token_cipher) VALUES (?,?,0,?,?)')
+    .bind(manualId, 'Пользователь до миграции', 'fixture-hash', 'fixture-cipher').run();
+  const routingMigration = await readFile('migrations/0002_route_sets.sql', 'utf8');
+  await db.batch(routingMigration.split(';').map(part => part.trim()).filter(Boolean).map(part => db.prepare(part)));
 });
 after(async () => mf?.dispose());
 
@@ -163,10 +172,90 @@ test('D1 lifecycle, access isolation, partial subscription, expiry and hostile i
   assert.doesNotMatch(JSON.stringify(audit), new RegExp(first.token + '|' + aState.entries[0].uuid));
 });
 
-function listen(server) {
+test('named route sets: migration, preview, same links, pinned geo assets and conflict checks', async () => {
+  assert.equal((await admin('state')).data.users.find(user => user.id === manualId).route_set_id, null);
+  assert.equal((await req(root + 'routes/catalog')).status, 401);
+  assert.equal((await admin('routes', 'POST', { ...routeInput, geosite: ['missing-category'] })).data.error, 'unknown_geodata_category');
+  assert.equal((await admin('routes', 'POST', { ...routeInput, domains: ['http://example.com'] })).data.error, 'invalid_route_domain');
+  assert.equal((await admin('routes', 'POST', { ...routeInput, ips: ['1.2.3.4/33'] })).data.error, 'invalid_route_ip');
+  assert.equal((await admin('routes', 'POST', { ...routeInput, ips: ['::g'] })).data.error, 'invalid_route_ip');
+  const creation = await admin('routes', 'POST', routeInput);
+  assert.equal(creation.status, 201);
+  const firstSet = creation.data.id;
+  assert.equal((await admin('routes', 'POST', routeInput)).data.error, 'route_set_name_exists');
+  const secondSet = (await admin('routes', 'POST', {
+    name: 'Другой набор', domains: ['lan.example'], ips: [], geosite: [], geoip: [],
+  })).data.id;
+  assert.match(secondSet, uuid);
+
+  const firstNode = await register('route-reality');
+  const secondNode = await register('route-xhttp', 'xhttp');
+  const u = await enroll('Проверка маршрутов', [firstNode.id, secondNode.id]);
+  await report(firstNode, u.id, 1, 'ready');
+  await report(secondNode, u.id, 1, 'ready');
+  const original = (await sub(u.token)).data;
+  const before = (await state(firstNode)).data.generation;
+  const preview = await admin('routes/preview', 'POST', { ...routeInput, node_id: firstNode.id, format: 'onexray' });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.default_outbound, 'proxy');
+  assert.match(preview.data.geodata_version, /^\d{12}$/);
+  assert.doesNotMatch(JSON.stringify(preview.data), /UUID|credential|vless|vpn\.example/);
+  assert.deepEqual(preview.data.routing.rules.map(rule => rule.domain ?? rule.ip), [
+    ['domain:example.com', 'domain:xn--e1afmkfd.xn--p1ai', 'geosite:private'],
+    ['127.0.0.2/32', '2001:db8::/32', 'geoip:private'],
+  ]);
+  assert.equal((await admin('users/' + u.id, 'PATCH', {
+    ...u.body, version: 1, route_set_id: firstSet,
+  })).status, 200);
+  assert.equal((await state(firstNode)).data.generation, before);
+  for (const format of ['onexray', 'happ']) {
+    const subscription = await sub(u.token, format);
+    assert.equal(subscription.status, 200);
+    const metadata = JSON.parse(Buffer.from(subscription.headers.get('routing').split('/').pop(), 'base64'));
+    assert.match(metadata.Geoipurl, new RegExp('/' + preview.data.geodata_version + '/geoip.dat$'));
+    assert.match(metadata.Geositeurl, new RegExp('/' + preview.data.geodata_version + '/geosite.dat$'));
+    for (const [i, client] of subscription.data.entries()) {
+      assert.deepEqual(client.outbounds[0], original[i].outbounds[0]);
+      assert.equal(client.outbounds[1].protocol, 'freedom');
+      assert.deepEqual(client.routing, preview.data.routing);
+    }
+    if (format === 'happ') assert.equal(subscription.data[0].inbounds[0].protocol, 'socks');
+  }
+  assert.equal((await admin('routes/' + firstSet, 'DELETE', { version: 1 })).data.error, 'route_set_in_use');
+  assert.equal((await admin('routes/' + firstSet, 'PATCH', { ...routeInput, name: 'Другой набор', version: 1 })).data.error,
+    'route_set_name_exists');
+  assert.equal((await admin('routes/' + firstSet, 'PATCH', { ...routeInput, domains: ['changed.example'], version: 1 })).status, 200);
+  assert.equal((await admin('routes/' + firstSet, 'PATCH', { ...routeInput, version: 1 })).data.error, 'stale_version');
+  assert.equal((await sub(u.token)).data[0].routing.rules[0].domain[0], 'domain:changed.example');
+  assert.equal((await admin('users/' + u.id, 'PATCH', {
+    ...u.body, version: 2, route_set_id: secondSet,
+  })).status, 200);
+  const manual = await sub(u.token, 'happ');
+  assert.equal(manual.headers.get('routing'), null);
+  assert.deepEqual(manual.data[0].routing.rules[0].domain, ['domain:lan.example']);
+  assert.equal((await admin('users/' + u.id, 'PATCH', { ...u.body, version: 3, route_set_id: null })).status, 200);
+  const unchanged = await sub(u.token);
+  assert.equal(unchanged.headers.get('routing'), null);
+  assert.deepEqual(unchanged.data, original);
+  assert.equal((await admin('routes/' + firstSet, 'DELETE', { version: 2 })).status, 200);
+
+  const happ = { ...profile, routing: { rules: [{ type: 'field', domain: ['domain:old.example'], outboundTag: 'proxy' }] } };
+  const conflict = (await admin('nodes', 'POST', {
+    label: 'route-conflict', inbound: 'vless', transport: 'reality', onexray: profile, happ,
+  })).data;
+  assert.equal((await admin('routes/preview', 'POST', { ...routeInput, node_id: conflict.id, format: 'happ' })).data.error, 'routing_conflict');
+  assert.equal((await admin('users/' + u.id, 'PATCH', {
+    ...u.body, nodes: [conflict.id], version: 4, route_set_id: secondSet,
+  })).data.error, 'routing_conflict');
+  const legacy = await enroll('Свои правила', [conflict.id]);
+  await report(conflict, legacy.id, 1, 'ready');
+  assert.deepEqual((await sub(legacy.token, 'happ')).data[0].routing, happ.routing);
+});
+
+function listen(server, host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    server.listen(0, host, () => resolve(server.address().port));
   });
 }
 
@@ -194,6 +283,80 @@ async function eventually(fn, timeout = 12000) {
   }
   throw error ?? new Error('Timed out waiting for expected state');
 }
+
+test('real Xray: GeoData loads and explicit routes use the expected exit',
+  { skip: !binaryPaths[0] || !geoAssets, timeout: 35000 }, async () => {
+    const [xray] = binaryPaths;
+    await mkdir(path.join(cwd, '.wrangler'), { recursive: true });
+    const directory = await mkdtemp(path.join(cwd, '.wrangler', 'routing-integration-'));
+    const env = { ...process.env, XRAY_LOCATION_ASSET: path.resolve(geoAssets) };
+    const target = () => createServer((request, response) => response.end(request.socket.remoteAddress));
+    const targets = [target(), target(), target()];
+    let client;
+    const logs = [];
+    function startCore(file) {
+      const core = spawn(xray, ['run', '-c', file], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      for (const stream of [core.stdout, core.stderr]) stream.on('data', data => logs.push(data.toString()));
+      return core;
+    }
+    async function configuration(name, config) {
+      const file = path.join(directory, name + '.json');
+      await writeFile(file, JSON.stringify(config));
+      await execute(xray, ['run', '-test', '-c', file], { env });
+      return file;
+    }
+    try {
+      const routeSet = (await admin('routes', 'POST', {
+        name: 'Проверка ядра', domains: ['direct.test'], ips: ['127.0.0.2/32', '::1/128'],
+        geosite: ['private'], geoip: ['ca'],
+      })).data;
+      const node = await register('routing-core');
+      const user = (await admin('users', 'POST', {
+        name: 'Проверка ядра', nodes: [node.id], enabled: true, expires_at: null, route_set_id: routeSet.id,
+      })).data;
+      await report(node, user.id, 1, 'ready');
+      const one = (await sub(user.token)).data[0];
+      await configuration('onexray', one);
+      await configuration('happ', (await sub(user.token, 'happ')).data[0]);
+
+      const [targetPort, rangePort, ipv6Port, socksPort] = [
+        await listen(targets[0]), await listen(targets[1], '127.0.0.2'), await listen(targets[2], '::1'),
+        await freePort(),
+      ];
+      // Give the default outbound a separate loopback source address to observe the route chosen by Xray.
+      one.outbounds[0] = { tag: one.outbounds[0].tag, protocol: 'freedom', sendThrough: '127.0.0.2' };
+      one.outbounds[1].streamSettings = { sockopt: { domainStrategy: 'UseIP' } };
+      one.inbounds = [{ protocol: 'socks', listen: '127.0.0.1', port: socksPort }];
+      one.dns = { hosts: { 'direct.test': '127.0.0.1', 'resolved.test': '127.0.0.2', localhost: '127.0.0.1' },
+        servers: ['localhost'] };
+      const clientFile = await configuration('client', one);
+      client = startCore(clientFile);
+      async function exit(host, port) {
+        const { stdout } = await execute('curl', [
+          '--fail', '--silent', '--show-error', '--max-time', '2', '--noproxy', '', '--proxy', 'socks5h://127.0.0.1:' + socksPort,
+          'http://' + host + ':' + port,
+        ]);
+        return stdout;
+      }
+      await eventually(async () => await exit('127.0.0.1', targetPort) === '127.0.0.2');
+      assert.equal(await exit('direct.test', targetPort), '127.0.0.1');
+      assert.equal(await exit('127.0.0.2', rangePort), '127.0.0.1');
+      assert.equal(await exit('[::1]', ipv6Port), '::1');
+      assert.equal(await exit('resolved.test', rangePort), '127.0.0.1');
+      assert.equal(await exit('localhost', targetPort), '127.0.0.1');
+      await stop(client);
+      one.routing.rules[1].ip = ['geoip:private'];
+      const geoipFile = await configuration('client-geoip', one);
+      client = startCore(geoipFile);
+      await eventually(async () => await exit('127.0.0.1', targetPort) === '127.0.0.1');
+    } catch (error) {
+      throw new Error(logs.join('').slice(-6000), { cause: error });
+    } finally {
+      await stop(client);
+      await Promise.all(targets.map(server => new Promise(resolve => server.close(resolve))));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
 test('real Xray and agent: add, block, preserve manual user, restart and expire while offline',
   { skip: !binaryPaths.every(Boolean), timeout: 95000 }, async () => {

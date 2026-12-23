@@ -1,4 +1,5 @@
-import { templates, uuidPattern } from './config';
+import { object, templates, uuidPattern } from './config';
+import { canRoute, catalog, compileRouting, readRules, type RoutingRules } from './routing';
 import { type Env, HttpError, hash, seal, secret, unseal } from './security';
 
 export interface User {
@@ -7,6 +8,7 @@ export interface User {
   enabled: number;
   expires_at: number | null;
   version: number;
+  route_set_id: string | null;
 }
 
 export interface Assignment {
@@ -16,6 +18,14 @@ export interface Assignment {
   desired_version: number;
   reported_version: number | null;
   reported: 'ready' | 'removed' | 'error' | null;
+}
+
+interface RouteSetRow {
+  id: string;
+  name: string;
+  rules: string;
+  version: number;
+  user_count: number;
 }
 
 function statement(env: Env, sql: string, ...args: unknown[]) {
@@ -36,13 +46,77 @@ function event(env: Env, actor: string, action: string, target: string, conditio
 }
 
 export async function overview(env: Env) {
-  const [nodes, users, assignments, audit] = await env.DB.batch([
+  const [nodes, users, assignments, audit, routeSets] = await env.DB.batch([
     env.DB.prepare('SELECT id,label,inbound,transport,last_seen FROM nodes ORDER BY label'),
-    env.DB.prepare('SELECT id,name,enabled,expires_at,version FROM users ORDER BY name,id'),
+    env.DB.prepare('SELECT id,name,enabled,expires_at,version,route_set_id FROM users ORDER BY name,id'),
     env.DB.prepare('SELECT user_id,node_id,selected,desired_version,reported_version,reported FROM assignments'),
     env.DB.prepare('SELECT at,actor,action,target FROM audit ORDER BY id DESC LIMIT 50'),
+    env.DB.prepare('SELECT r.*, (SELECT count(*) FROM users u WHERE u.route_set_id=r.id) AS user_count FROM route_sets r ORDER BY name,id'),
   ]);
-  return { nodes: nodes.results, users: users.results, assignments: assignments.results, audit: audit.results };
+  return {
+    nodes: nodes.results, users: users.results, assignments: assignments.results, audit: audit.results,
+    routeSets: (routeSets.results as RouteSetRow[]).map(({ rules, ...set }) => ({ ...set, rules: JSON.parse(rules) as RoutingRules })),
+  };
+}
+
+export async function saveRouteSet(env: Env, actor: string, input: Record<string, unknown>, id?: string) {
+  const name = stringField(input.name, 1, 80);
+  const rules = JSON.stringify(readRules(input));
+  const setId = id ?? crypto.randomUUID();
+  const expected = input.version;
+  if (id && (!Number.isSafeInteger(expected) || Number(expected) < 1)) throw new HttpError(400, 'invalid_input');
+
+  const available = 'NOT EXISTS (SELECT 1 FROM route_sets WHERE name=? AND id!=?)';
+  const current = 'EXISTS (SELECT 1 FROM route_sets WHERE id=? AND version=?)';
+  const update = id
+    ? statement(env, 'UPDATE route_sets SET name=?,rules=?,version=version+1 WHERE id=? AND version=? AND ' + available,
+      name, rules, id, expected, name, setId)
+    : statement(env, 'INSERT INTO route_sets (id,name,rules) SELECT ?,?,? WHERE ' + available,
+      setId, name, rules, name, setId);
+  const [, result] = await env.DB.batch([
+    statement(env, 'INSERT INTO audit (at,actor,action,target) SELECT ?,?,?,? WHERE ' + available
+      + (id ? ' AND ' + current : ''),
+    Date.now(), actor, id ? 'route_set.updated' : 'route_set.created', name, name, setId, ...(id ? [id, expected] : [])),
+    update,
+  ]);
+  if (!result.meta.changes) {
+    if (id) {
+      const currentVersion = await statement(env, 'SELECT version FROM route_sets WHERE id=?', id).first<number>('version');
+      if (currentVersion === null) throw new HttpError(404, 'route_set_missing');
+      if (currentVersion !== expected) throw new HttpError(409, 'stale_version');
+    }
+    throw new HttpError(409, 'route_set_name_exists');
+  }
+  return { id: setId, version: id ? Number(expected) + 1 : 1 };
+}
+
+export async function deleteRouteSet(env: Env, actor: string, id: string, expected: unknown) {
+  if (!Number.isSafeInteger(expected) || Number(expected) < 1) throw new HttpError(400, 'invalid_input');
+  const condition = 'id=? AND version=? AND NOT EXISTS (SELECT 1 FROM users WHERE route_set_id=?)';
+  const results = await env.DB.batch([
+    statement(env, 'INSERT INTO audit (at,actor,action,target) SELECT ?,?,?,name FROM route_sets WHERE ' + condition,
+      Date.now(), actor, 'route_set.deleted', id, expected, id),
+    statement(env, 'DELETE FROM route_sets WHERE ' + condition, id, expected, id),
+  ]);
+  if (results[1].meta.changes) return { id };
+  const version = await statement(env, 'SELECT version FROM route_sets WHERE id=?', id).first<number>('version');
+  if (version === null) throw new HttpError(404, 'route_set_missing');
+  if (version !== expected) throw new HttpError(409, 'stale_version');
+  throw new HttpError(409, 'route_set_in_use');
+}
+
+export async function previewRouteSet(env: Env, input: Record<string, unknown>) {
+  if (typeof input.node_id !== 'string' || !uuidPattern.test(input.node_id)) throw new HttpError(400, 'invalid_nodes');
+  const node = await statement(env, 'SELECT onexray,happ FROM nodes WHERE id=?', input.node_id)
+    .first<{ onexray: string; happ: string }>();
+  if (!node) throw new HttpError(404, 'node_missing');
+  if (input.format !== 'happ' && input.format !== 'onexray') throw new HttpError(400, 'invalid_format');
+  const template = node[input.format];
+  if (!canRoute(template)) throw new HttpError(409, 'routing_conflict');
+  const rules = readRules(input);
+  const { proxyTag, directTag, routing } = compileRouting(object(JSON.parse(template)), rules);
+  return { default_outbound: proxyTag, direct_outbound: directTag, routing,
+    geodata_version: rules.geosite.length || rules.geoip.length ? catalog().version : null };
 }
 
 export async function addNode(env: Env, actor: string, input: Record<string, unknown>) {
@@ -72,7 +146,7 @@ export async function rotateNodeKey(env: Env, actor: string, id: string) {
   return { id, key };
 }
 
-async function userInput(env: Env, input: Record<string, unknown>) {
+async function userInput(env: Env, input: Record<string, unknown>, existingRouteSet: string | null = null) {
   const name = stringField(input.name, 1, 100);
   const expires = input.expires_at;
   if (expires !== null && (typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires < 0 || expires > 4102444800000)) {
@@ -84,23 +158,47 @@ async function userInput(env: Env, input: Record<string, unknown>) {
   }
   const ids = [...new Set<string>(input.nodes)];
   const selected = JSON.stringify(ids);
-  const result = await statement(env, 'SELECT count(*) AS total FROM nodes WHERE id IN (SELECT value FROM json_each(?))', selected)
-    .first<{ total: number }>();
-  if (result?.total !== ids.length) throw new HttpError(400, 'invalid_nodes');
-  return { name, expires: expires as number | null, enabled: Number(input.enabled), ids, selected };
+  const routeSetId = input.route_set_id === undefined ? existingRouteSet : input.route_set_id;
+  if (routeSetId !== null && (typeof routeSetId !== 'string' || !uuidPattern.test(routeSetId))) {
+    throw new HttpError(400, 'invalid_route_set');
+  }
+  const nodes = await statement(env, 'SELECT onexray,happ FROM nodes WHERE id IN (SELECT value FROM json_each(?))', selected)
+    .all<{ onexray: string; happ: string }>();
+  if (nodes.results.length !== ids.length) throw new HttpError(400, 'invalid_nodes');
+  if (routeSetId !== null) {
+    if (!await statement(env, 'SELECT 1 FROM route_sets WHERE id=?', routeSetId).first()) {
+      throw new HttpError(404, 'route_set_missing');
+    }
+    if (nodes.results.some(node => !canRoute(node.onexray) || !canRoute(node.happ))) {
+      throw new HttpError(409, 'routing_conflict');
+    }
+  }
+  return { name, expires: expires as number | null, enabled: Number(input.enabled), ids, selected, routeSetId };
+}
+
+async function writeUser(env: Env, routeSetId: string | null, statements: D1PreparedStatement[]) {
+  try {
+    return await env.DB.batch(statements);
+  } catch (error) {
+    // A concurrent deletion can win before this assignment reaches D1.
+    if (routeSetId && error instanceof Error && error.message.includes('FOREIGN KEY constraint failed')) {
+      throw new HttpError(409, 'route_set_missing');
+    }
+    throw error;
+  }
 }
 
 export async function addUser(env: Env, actor: string, input: Record<string, unknown>) {
-  const { name, expires, enabled, ids } = await userInput(env, input);
+  const { name, expires, enabled, ids, routeSetId } = await userInput(env, input);
   const id = crypto.randomUUID();
   const token = secret();
   const [tokenHash, tokenCipher, credentials] = await Promise.all([
     hash(token), seal(env, 'token:' + id, token),
     Promise.all(ids.map(node => seal(env, 'credential:' + id + ':' + node, crypto.randomUUID()))),
   ]);
-  await env.DB.batch([
-    statement(env, 'INSERT INTO users (id,name,enabled,expires_at,token_hash,token_cipher) VALUES (?,?,?,?,?,?)',
-      id, name, enabled, expires, tokenHash, tokenCipher),
+  await writeUser(env, routeSetId, [
+    statement(env, 'INSERT INTO users (id,name,enabled,expires_at,token_hash,token_cipher,route_set_id) VALUES (?,?,?,?,?,?,?)',
+      id, name, enabled, expires, tokenHash, tokenCipher, routeSetId),
     ...ids.map((node, i) => statement(env,
       'INSERT INTO assignments (user_id,node_id,selected,credential,desired_version) VALUES (?,?,1,?,1)',
       id, node, credentials[i])),
@@ -111,7 +209,7 @@ export async function addUser(env: Env, actor: string, input: Record<string, unk
 }
 
 async function getUser(env: Env, id: string) {
-  const user = await statement(env, 'SELECT id,name,enabled,expires_at,version FROM users WHERE id=?', id).first<User>();
+  const user = await statement(env, 'SELECT id,name,enabled,expires_at,version,route_set_id FROM users WHERE id=?', id).first<User>();
   if (!user) throw new HttpError(404, 'user_missing');
   return user;
 }
@@ -119,7 +217,7 @@ async function getUser(env: Env, id: string) {
 export async function updateUser(env: Env, actor: string, id: string, input: Record<string, unknown>) {
   const user = await getUser(env, id);
   if (user.version !== input.version) throw new HttpError(409, 'stale_version');
-  const { name, expires, enabled, ids, selected } = await userInput(env, input);
+  const { name, expires, enabled, ids, selected, routeSetId } = await userInput(env, input, user.route_set_id);
   const next = user.version + 1;
   const entitlementChanged = Number(enabled !== user.enabled || expires !== user.expires_at);
   const credentials = await Promise.all(ids.map(node => seal(env, 'credential:' + id + ':' + node, crypto.randomUUID())));
@@ -132,12 +230,14 @@ export async function updateUser(env: Env, actor: string, id: string, input: Rec
       'INSERT INTO assignments (user_id,node_id,selected,credential,desired_version) '
       + 'SELECT ?,?,1,?,? WHERE ' + guard + ' ON CONFLICT(user_id,node_id) DO NOTHING',
       id, node, credentials[i], next, id, user.version)),
-    statement(env, 'UPDATE sync_state SET generation=generation+1 WHERE id=1 AND ' + guard, id, user.version),
+    statement(env, 'UPDATE sync_state SET generation=generation+1 WHERE id=1 AND ' + guard
+      + ' AND (?=1 OR EXISTS (SELECT 1 FROM assignments WHERE user_id=? AND desired_version=?))',
+    id, user.version, entitlementChanged, id, next),
     event(env, actor, enabled === user.enabled ? 'user.updated' : enabled ? 'user.enabled' : 'user.disabled', id, user),
-    statement(env, 'UPDATE users SET name=?,enabled=?,expires_at=?,version=? WHERE id=? AND version=?',
-      name, enabled, expires, next, id, user.version),
+    statement(env, 'UPDATE users SET name=?,enabled=?,expires_at=?,version=?,route_set_id=? WHERE id=? AND version=?',
+      name, enabled, expires, next, routeSetId, id, user.version),
   ];
-  const result = await env.DB.batch(statements);
+  const result = await writeUser(env, routeSetId, statements);
   if (!result[result.length - 1].meta.changes) throw new HttpError(409, 'stale_version');
   return { id, version: next };
 }
@@ -162,11 +262,13 @@ export async function subscriptionRows(env: Env, token: string, format: string, 
   const column = format === 'happ' ? 'n.happ' : 'n.onexray';
   // A single statement reads authorization and the profiles from the same database snapshot.
   const result = await statement(env,
-    'SELECT u.id AS user_id,n.id AS node_id,n.label,' + column + ' AS config,a.credential FROM users u '
+    'SELECT u.id AS user_id,n.id AS node_id,n.label,' + column + ' AS config,a.credential,r.rules AS route_rules FROM users u '
+    + 'LEFT JOIN route_sets r ON r.id=u.route_set_id '
     + 'LEFT JOIN (assignments a JOIN nodes n ON n.id=a.node_id) ON a.user_id=u.id '
     + "AND a.selected=1 AND a.reported_version=a.desired_version AND a.reported='ready' "
     + 'WHERE u.token_hash=? AND u.enabled=1 AND (u.expires_at IS NULL OR u.expires_at>?) ORDER BY n.label',
-    await hash(token), now).all<{ user_id: string; node_id: string | null; label: string; config: string; credential: string }>();
+    await hash(token), now).all<{ user_id: string; node_id: string | null; label: string; config: string;
+      credential: string; route_rules: string | null }>();
   if (!result.results.length) throw new HttpError(404, 'subscription_missing');
   return result.results.filter(row => row.node_id !== null);
 }

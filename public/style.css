@@ -56,6 +56,14 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; }
 input:not([type=checkbox]), select, textarea { width: 100%; margin-top: 4px; padding: 8px; border: 1px solid #aebdd0; border-radius: 7px; background: white; color: inherit; }
 input[type=search] { max-width: 330px; }
 textarea { min-height: 110px; resize: vertical; font-family: ui-monospace, monospace; font-size: .85rem; }
+.route-note { color: var(--muted); margin: 0 0 12px; }
+.route-lines { min-height: 76px; }
+.route-picker { display: flex; align-items: baseline; gap: 7px; }
+.route-picker button { flex-shrink: 0; }
+.route-selection { display: flex; flex-wrap: wrap; gap: 5px; }
+.route-selection:not(:empty) { margin-top: 8px; }
+.route-selection button { font-size: .84rem; padding: 3px 8px; }
+.route-preview { overflow: auto; max-height: 220px; padding: 12px; background: #f3f6f9; border-radius: 8px; }
 footer, .row-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 footer { justify-content: flex-end; margin-top: 16px; }
 @media (max-width: 760px) {
