@@ -1,4 +1,5 @@
 import { object, templates, uuidPattern } from './config';
+import { happNativeProfile, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, readRules, type RoutingRules } from './routing';
 import { type Env, HttpError, hash, seal, secret, unseal } from './security';
 
@@ -110,16 +111,22 @@ export async function previewRouteSet(env: Env, input: Record<string, unknown>) 
   const node = await statement(env, 'SELECT onexray,happ FROM nodes WHERE id=?', input.node_id)
     .first<{ onexray: string; happ: string }>();
   if (!node) throw new HttpError(404, 'node_missing');
-  if (input.format !== 'happ' && input.format !== 'onexray') throw new HttpError(400, 'invalid_format');
-  const template = node[input.format];
+  if (input.format !== 'happ' && input.format !== 'happ-native' && input.format !== 'onexray') throw new HttpError(400, 'invalid_format');
+  const template = node[input.format === 'onexray' ? 'onexray' : 'happ'];
   if (!canRoute(template)) throw new HttpError(409, 'routing_conflict');
   const rules = readRules(input);
+  const profile = object(JSON.parse(template));
+  const geodata_version = rules.geosite.length || rules.geoip.length ? catalog().version : null;
+  if (input.format === 'happ-native') {
+    if (!happVlessLink(profile)) throw new HttpError(422, 'happ_native_use_json');
+    return { routing_profile: happNativeProfile(rules), geodata_version };
+  }
   const { proxyTag, directTag, routing, inbounds } = compileRouting(
-    object(JSON.parse(template)), rules, input.format === 'onexray' ? 'tun' : undefined,
+    profile, rules, input.format === 'onexray' ? 'tun' : undefined,
   );
   return { default_outbound: proxyTag, direct_outbound: directTag, routing,
     inbounds: inbounds?.map(({ tag, protocol, sniffing }) => ({ tag, protocol, sniffing })) ?? [],
-    geodata_version: rules.geosite.length || rules.geoip.length ? catalog().version : null };
+    geodata_version };
 }
 
 export async function addNode(env: Env, actor: string, input: Record<string, unknown>) {
@@ -265,13 +272,13 @@ export async function subscriptionRows(env: Env, token: string, format: string, 
   const column = format === 'happ' ? 'n.happ' : 'n.onexray';
   // A single statement reads authorization and the profiles from the same database snapshot.
   const result = await statement(env,
-    'SELECT u.id AS user_id,n.id AS node_id,n.label,' + column + ' AS config,a.credential,r.rules AS route_rules FROM users u '
+    'SELECT u.id AS user_id,u.expires_at,n.id AS node_id,n.label,' + column + ' AS config,a.credential,r.rules AS route_rules FROM users u '
     + 'LEFT JOIN route_sets r ON r.id=u.route_set_id '
     + 'LEFT JOIN (assignments a JOIN nodes n ON n.id=a.node_id) ON a.user_id=u.id '
     + "AND a.selected=1 AND a.reported_version=a.desired_version AND a.reported='ready' "
     + 'WHERE u.token_hash=? AND u.enabled=1 AND (u.expires_at IS NULL OR u.expires_at>?) ORDER BY n.label',
     await hash(token), now).all<{ user_id: string; node_id: string | null; label: string; config: string;
-      credential: string; route_rules: string | null }>();
+      credential: string; route_rules: string | null; expires_at: number | null }>();
   if (!result.results.length) throw new HttpError(404, 'subscription_missing');
   return result.results.filter(row => row.node_id !== null);
 }

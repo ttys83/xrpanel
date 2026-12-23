@@ -41,6 +41,7 @@ const errors = {
   route_set_name_exists: 'Набор с таким названием уже есть.',
   route_set_in_use: 'Сначала сними этот набор у всех пользователей.',
   routing_conflict: 'Один из шаблонов Xray уже содержит собственную маршрутизацию. Проверь шаблоны выбранных серверов.',
+  happ_native_use_json: 'В этом шаблоне есть параметры, для которых нужна ссылка Happ JSON.',
 };
 
 function node(tag, text, className) {
@@ -392,7 +393,8 @@ async function routeSetDialog(set) {
     for (const item of state.nodes) server.add(new Option(item.label, item.id));
     const client = field('Клиент для просмотра', 'select');
     client.add(new Option('OneXray', 'onexray'));
-    client.add(new Option('Happ', 'happ'));
+    client.add(new Option('Happ', 'happ-native'));
+    client.add(new Option('Happ JSON', 'happ'));
     const preview = button('Показать правила', async () => {
       preview.disabled = true;
       inform(formMessage, '');
@@ -443,7 +445,11 @@ function copyButton(input, label) {
 
 function showLinks(user, token) {
   open('Подписка · ' + user.name);
-  const links = [['OneXray', 'format=onexray'], ['Happ', 'format=happ&happ_inbound=socks']];
+  const links = [
+    ['OneXray', 'format=onexray'],
+    ['Happ', 'format=happ-native'],
+    ['Happ JSON', 'format=happ&happ_inbound=socks'],
+  ];
   for (const [label, query] of links) {
     const input = field(label, 'text', state.publicOrigin + '/sub/' + token + '?' + query);
     input.readOnly = true;

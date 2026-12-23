@@ -15,8 +15,9 @@
 | `POST /api/v1/admin/routes` | `{name,domains,ips,geosite,geoip}`. Списки передаются массивами строк. Возвращает `{id,version}` |
 | `PATCH /api/v1/admin/routes/{id}` | Те же поля и ожидаемый `version`. Возвращает `{id,version}` |
 | `DELETE /api/v1/admin/routes/{id}` | `{version}`. Возвращает `{id}` или `409`, если набор используется либо его версия устарела |
-| `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Возвращает `{default_outbound,direct_outbound,routing,inbounds,geodata_version}` без UUID. В `inbounds` входят теги, протоколы и настройки sniffing. При конфликте шаблона возвращает `409` |
+| `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Для `happ-native` возвращает `{routing_profile,geodata_version}`. Для JSON возвращает `{default_outbound,direct_outbound,routing,inbounds,geodata_version}`. UUID в превью отсутствует. При конфликте шаблона возвращает `409` |
 | `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. Для набора с категориями передаёт заголовок `routing` с адресами DAT. Опция `happ_inbound=socks` доступна для `format=happ`. Ответ с ней передаёт `tun-type: xray` и добавляет локальный SOCKS-вход при пустых входах и наличии доменных правил. Прежний `happ_tun` игнорируется. `400` при неверном формате или параметре, `404` при отсутствии доступа, `503` если готовых профилей нет |
+| `GET /sub/{token}?format=happ-native` | Текстовый список VLESS-ссылок и нативный профиль Happ в заголовке `routing` или отдельной строкой в теле при большом размере. При снятии набора передаёт `routing-enable: 0` и `happ://routing/off`. Если часть конфигурации требует полного JSON, возвращает `422 happ_native_use_json` без отключения отдельных узлов |
 | `GET /healthz` | `{ok:true}` |
 
 ## Агент

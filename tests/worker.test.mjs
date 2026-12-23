@@ -47,6 +47,8 @@ before(async () => {
     bindings: {
       DATA_KEY_V1: Buffer.alloc(32, 11).toString('base64'), LOCAL_ADMIN_PASSWORD: 'local-test',
       ADMIN_HOST: 'admin.example', PUBLIC_HOST: 'sub.example', ACCESS_ISSUER: '', ACCESS_AUDIENCE: '', ADMIN_EMAILS: '',
+      HAPP_PROFILE_TITLE: 'Панель xrpanel', HAPP_ANNOUNCE: 'Профиль обновлён',
+      HAPP_SUPPORT_URL: 'https://support.example/help', HAPP_PROFILE_WEB_PAGE_URL: 'https://panel.example/',
     },
   }));
   db = await mf.getD1Database('DB');
@@ -76,7 +78,8 @@ async function req(route, { method = 'GET', authorization, body, host = origin, 
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
   assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-  return { status: response.status, headers: response.headers, data: await response.json() };
+  const isJson = response.headers.get('Content-Type')?.startsWith('application/json');
+  return { status: response.status, headers: response.headers, data: await (isJson ? response.json() : response.text()) };
 }
 
 function admin(route, method = 'GET', body, originHeader = origin) {
@@ -291,6 +294,109 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
   const legacy = await enroll('Свои правила', [conflict.id]);
   await report(conflict, legacy.id, 1, 'ready');
   assert.deepEqual((await sub(legacy.token, 'happ')).data[0].routing, happ.routing);
+});
+
+test('native Happ: VLESS links, standard metadata and managed routing', async () => {
+  const routeSet = (await admin('routes', 'POST', { ...routeInput, name: 'Профиль Happ' })).data;
+  const reality = structuredClone(profile);
+  reality.outbounds[0].settings.vnext[0].users[0].flow = 'xtls-rprx-vision';
+  Object.assign(reality.outbounds[0].streamSettings.realitySettings, { shortId: 'aa', spiderX: '/info' });
+  const tls = structuredClone(xhttp);
+  tls.outbounds[0].settings = { address: '2001:db8::1', port: 443, id: '{{UUID}}', encryption: 'none' };
+  Object.assign(tls.outbounds[0].streamSettings.tlsSettings, { alpn: ['h2', 'http/1.1'] });
+  Object.assign(tls.outbounds[0].streamSettings.xhttpSettings, {
+    host: 'vpn.example', path: '/test path', mode: 'packet-up', extra: { scMaxEachPostBytes: 1200000 },
+  });
+  const [a, b] = await Promise.all([
+    admin('nodes', 'POST', { label: 'А Happ REALITY', inbound: 'vless', transport: 'reality', onexray: reality, happ: reality }),
+    admin('nodes', 'POST', { label: 'Б Happ XHTTP', inbound: 'vless', transport: 'xhttp', onexray: tls, happ: tls }),
+  ]);
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 201);
+  const expiresAt = Date.now() + 1800000;
+  const body = { name: 'Native Happ', enabled: true, expires_at: expiresAt, nodes: [a.data.id, b.data.id] };
+  const entry = await admin('users', 'POST', { ...body, route_set_id: routeSet.id });
+  assert.equal(entry.status, 201);
+  const { id, token } = entry.data;
+  await report(a.data, id, 1, 'ready');
+  await report(b.data, id, 1, 'ready');
+  const native = await sub(token, 'happ-native');
+  assert.equal(native.status, 200);
+  assert.match(native.headers.get('content-type'), /^text\/plain/);
+  assert.equal(native.headers.get('tun-type'), 'xray');
+  assert.equal(native.headers.get('routing-enable'), 'true');
+  assert.equal(native.headers.get('profile-update-interval'), '1');
+  const unicodeHeader = name => Buffer.from(native.headers.get(name).slice('base64:'.length), 'base64').toString();
+  assert.equal(unicodeHeader('profile-title'), 'Панель xrpanel');
+  assert.equal(unicodeHeader('announce'), 'Профиль обновлён');
+  assert.equal(native.headers.get('support-url'), 'https://support.example/help');
+  assert.equal(native.headers.get('profile-web-page-url'), 'https://panel.example/');
+  assert.equal(native.headers.get('subscription-userinfo'), 'expire=' + Math.floor(expiresAt / 1000));
+
+  const routing = link => JSON.parse(Buffer.from(link.slice('happ://routing/onadd/'.length), 'base64'));
+  const metadata = routing(native.headers.get('routing'));
+  const preview = await admin('routes/preview', 'POST', { ...routeInput, node_id: a.data.id, format: 'happ-native' });
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.data.routing_profile, metadata);
+  assert.doesNotMatch(JSON.stringify(preview.data), /\{\{UUID\}\}|vless:\/\//);
+  assert.equal(metadata.Name, 'xrpanel');
+  assert.equal(metadata.GlobalProxy, 'true');
+  assert.equal(metadata.DomainStrategy, 'IPIfNonMatch');
+  assert.deepEqual(metadata.DirectSites, ['domain:example.com', 'domain:xn--e1afmkfd.xn--p1ai', 'geosite:private']);
+  assert.deepEqual(metadata.DirectIp, ['127.0.0.2/32', '2001:db8::/32', 'geoip:private']);
+  assert.match(metadata.Geoipurl, /\/\d{12}\/geoip\.dat$/);
+  const [rawLink, xhttpLink] = native.data.trim().split('\n').map(line => new URL(line));
+  assert.match(rawLink.username, uuid);
+  assert.match(xhttpLink.username, uuid);
+  assert.notEqual(rawLink.username, xhttpLink.username);
+  assert.equal(decodeURIComponent(rawLink.hash.slice(1)), 'xrpanel | А Happ REALITY');
+  assert.equal(rawLink.searchParams.get('type'), 'tcp');
+  assert.equal(rawLink.searchParams.get('security'), 'reality');
+  assert.equal(rawLink.searchParams.get('pbk'), profile.outbounds[0].streamSettings.realitySettings.publicKey);
+  assert.equal(rawLink.searchParams.get('sid'), 'aa');
+  assert.equal(rawLink.searchParams.get('spx'), '/info');
+  assert.equal(rawLink.searchParams.get('flow'), 'xtls-rprx-vision');
+  assert.equal(xhttpLink.hostname, '[2001:db8::1]');
+  assert.equal(xhttpLink.searchParams.get('type'), 'xhttp');
+  assert.equal(xhttpLink.searchParams.get('security'), 'tls');
+  assert.equal(xhttpLink.searchParams.get('mode'), 'packet-up');
+  assert.equal(xhttpLink.searchParams.get('sni'), 'vpn.example');
+  assert.equal(xhttpLink.searchParams.get('alpn'), 'h2,http/1.1');
+  assert.equal(xhttpLink.searchParams.get('host'), 'vpn.example');
+  assert.equal(xhttpLink.searchParams.get('path'), '/test path');
+  assert.match(xhttpLink.href, /path=%2Ftest%20path/);
+  assert.deepEqual(JSON.parse(xhttpLink.searchParams.get('extra')), { scMaxEachPostBytes: 1200000 });
+
+  const domains = Array.from({ length: 420 }, (_, i) => 'route-' + i + '.example.com');
+  assert.equal((await admin('routes/' + routeSet.id, 'PATCH', {
+    ...routeInput, name: 'Профиль Happ', version: 1, domains,
+  })).status, 200);
+  const large = await sub(token, 'happ-native');
+  assert.equal(large.headers.get('routing'), null);
+  const [profileLine, ...links] = large.data.trim().split('\n');
+  assert.equal(routing(profileLine).Name, metadata.Name);
+  assert.equal(routing(profileLine).DirectSites.length, domains.length + 1);
+  assert.equal(links.join('\n'), native.data.trim());
+
+  assert.equal((await admin('users/' + id, 'PATCH', { ...body, version: 1, route_set_id: null })).status, 200);
+  const disabled = await sub(token, 'happ-native');
+  assert.equal(disabled.headers.get('routing'), 'happ://routing/off');
+  assert.equal(disabled.headers.get('routing-enable'), '0');
+  assert.equal(disabled.data, native.data);
+  assert.equal((await sub(token, 'happ-native&happ_inbound=socks')).status, 400);
+  assert.equal((await sub('A'.repeat(43), 'happ-native')).status, 404);
+
+  const custom = (await admin('nodes', 'POST', {
+    label: 'Custom DNS', inbound: 'vless', transport: 'reality',
+    onexray: reality, happ: { ...reality, dns: { servers: ['localhost'] } },
+  })).data;
+  const customUser = await enroll('Happ JSON fallback', [a.data.id, custom.id]);
+  await report(a.data, customUser.id, 1, 'ready');
+  await report(custom, customUser.id, 1, 'ready');
+  assert.equal((await sub(customUser.token, 'happ-native')).data.error, 'happ_native_use_json');
+  const compatible = await sub(customUser.token, 'happ&happ_inbound=socks');
+  assert.equal(compatible.status, 200);
+  assert.deepEqual(compatible.data.find(profile => profile.remarks.endsWith('Custom DNS')).dns, { servers: ['localhost'] });
 });
 
 function listen(server, host = '127.0.0.1') {

@@ -1,5 +1,6 @@
 import { version } from '../package.json';
 import { render } from './config';
+import { happHeaders, happNativeRouting, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
 import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
@@ -21,7 +22,7 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
   if (request.method === 'GET' && match) {
     const formats = url.searchParams.getAll('format');
     const format = formats[0];
-    if (formats.length !== 1 || (format !== 'onexray' && format !== 'happ')) {
+    if (formats.length !== 1 || !['onexray', 'happ', 'happ-native'].includes(format)) {
       throw new HttpError(400, 'invalid_format');
     }
     const happInbound = url.searchParams.getAll('happ_inbound');
@@ -30,24 +31,33 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     }
     const useHappSocks = happInbound.length === 1;
     const fallbackInbound = format === 'onexray' ? 'tun' : useHappSocks ? 'socks' : undefined;
-    const rows = await subscriptionRows(env, match[1], format, Date.now());
+    const rows = await subscriptionRows(env, match[1], format === 'onexray' ? 'onexray' : 'happ', Date.now());
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
     const rules = rows[0].route_rules === null ? null : JSON.parse(rows[0].route_rules) as RoutingRules;
-    const profiles = await Promise.all(rows.map(async row => {
+    const baseProfiles = await Promise.all(rows.map(async row => {
       if (rules && !canRoute(row.config)) throw new HttpError(503, 'routing_conflict');
-      const profile = render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
+      return render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
+    }));
+    const headers: Record<string, string> = format === 'onexray'
+      ? { 'profile-title': 'xrpanel' }
+      : happHeaders(env, rows[0].expires_at, useHappSocks || format === 'happ-native');
+    if (format === 'happ-native') {
+      const links = baseProfiles.map(happVlessLink);
+      if (links.some(link => !link)) throw new HttpError(422, 'happ_native_use_json');
+      const routingLine = happNativeRouting(rules, headers);
+      return new Response(routingLine + links.join('\n') + '\n', {
+        headers: { ...securityHeaders, ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    const profiles = baseProfiles.map(profile => {
       if (!rules) return profile;
       const { routing, outbounds, inbounds } = compileRouting(profile, rules, fallbackInbound);
       return { ...profile, routing, outbounds, inbounds };
-    }));
-    const headers: Record<string, string> = { 'profile-title': 'xrpanel' };
+    });
     const routingHeader = rules && geoHeader(rules);
     if (routingHeader) headers.routing = routingHeader;
-    if (format === 'happ') {
-      headers['profile-update-interval'] = '1';
-      if (useHappSocks) headers['tun-type'] = 'xray';
-      if (rules && (rules.domains.length || rules.geosite.length)) headers['sniffing-enable'] = '1';
-    }
+    if (format === 'happ' && rules && (rules.domains.length || rules.geosite.length)) headers['sniffing-enable'] = '1';
     return reply(profiles, 200, headers);
   }
   if (url.pathname === '/api/v1/agent/state' && request.method === 'GET') {

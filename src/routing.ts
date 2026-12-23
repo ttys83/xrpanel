@@ -112,12 +112,18 @@ function sniffingInbounds(
   });
 }
 
+export function routingTargets(rules: RoutingRules) {
+  return {
+    domains: [...rules.domains.map(value => 'domain:' + value), ...rules.geosite.map(value => 'geosite:' + value)],
+    ips: [...rules.ips, ...rules.geoip.map(value => 'geoip:' + value)],
+  };
+}
+
 export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, fallbackInbound?: FallbackInbound) {
   const vless = object((profile.outbounds as unknown[])[0]);
   const proxyTag = typeof vless.tag === 'string' && vless.tag ? vless.tag : 'xrpanel-proxy';
   const directTag = proxyTag === 'xrpanel-direct' ? 'xrpanel-direct-1' : 'xrpanel-direct';
-  const domains = [...rules.domains.map(value => 'domain:' + value), ...rules.geosite.map(value => 'geosite:' + value)];
-  const ips = [...rules.ips, ...rules.geoip.map(value => 'geoip:' + value)];
+  const { domains, ips } = routingTargets(rules);
   const routing = {
     domainStrategy: 'IPIfNonMatch',
     rules: [

@@ -153,7 +153,13 @@ test -n "$D1_DATABASE_ID" && test "$D1_DATABASE_ID" != "00000000-0000-0000-0000-
 
 Для доменных правил xrpanel включает распознавание HTTP, TLS и QUIC в заданных входах Xray. Параметр `routeOnly` сохраняет исходный адрес назначения. Если входов нет, OneXray получает управляемый `tunIn` с этими настройками. Happ получает заголовок `sniffing-enable: 1` и использует свой вход. Поддержка этого заголовка в режиме полного JSON с TUN зависит от клиента.
 
-Кнопка «Копировать Happ» выдаёт ссылку с `?format=happ&happ_inbound=socks`. Она передаёт Happ Desktop выбор ядра в заголовке `tun-type: xray`. Для набора с доменными правилами и шаблона без входов эта же ссылка выдаёт локальный SOCKS-вход `127.0.0.1:10808` со sniffing. Старые ссылки `?format=happ` сохраняют прежнее поведение. Параметр `happ_tun=xray` игнорируется.
+### Форматы Happ
+
+Кнопка «Копировать Happ» выдаёт `?format=happ-native`. Это текстовый список VLESS-ссылок. Настройки маршрутизации передаются отдельным профилем Happ со списками `DirectSites` и `DirectIp` и выходом через прокси по умолчанию. Имя профиля остаётся `xrpanel` при смене набора. Если набор снят, Happ получает команду отключить маршрутизацию. Длинный профиль передаётся отдельной строкой в теле подписки.
+
+Кнопка «Копировать Happ JSON» выдаёт проверенный полный Xray JSON через `?format=happ&happ_inbound=socks`. Используй эту ссылку для узлов с собственным DNS, политиками и другими настройками, которым нужен полный JSON. При наличии доменных правил и пустых входах JSON получает локальный SOCKS-вход `127.0.0.1:10808` со sniffing. Оба варианта запрашивают Xray TUN в Happ Desktop через `tun-type: xray`. Старые ссылки `?format=happ` сохраняют прежний формат.
+
+Имя и интервал по умолчанию — `xrpanel` и один час. В `vars` конфига Wrangler можно задать `HAPP_PROFILE_TITLE`, `HAPP_UPDATE_INTERVAL_HOURS`, `HAPP_SUPPORT_URL`, `HAPP_PROFILE_WEB_PAGE_URL` и `HAPP_ANNOUNCE`. При заданном сроке подписки Happ также получает время истечения. Профиль маршрутов показывается в предпросмотре формата Happ. [Документация Happ](https://www.happ.su/main/ru/dev-docs/app-management#standartnye-parametry) · [Маршрутизация Happ](https://www.happ.su/main/ru/dev-docs/routing)
 
 GeoData берутся из зафиксированного выпуска [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/tag/202612222203). При обновлении подписки с категориями клиент скачивает соответствующие DAT по HTTPS. Версия, SHA-256 и каталог из самих файлов находятся в `src/geodata.json`. Для планового обновления скачай два DAT и их файлы `.sha256sum` из одного выпуска. Выполни `python3 scripts/geodata-catalog.py ТЕГ КАТАЛОГ > geodata.json.new`. Проверь, что используемые в панели категории остались доступны, затем замени `src/geodata.json`. Для проверки реальным ядром задай `XRPANEL_TEST_XRAY` и `XRPANEL_TEST_GEODATA` (локальный каталог с двумя DAT) при `npm test`.
 

@@ -10,6 +10,11 @@ export interface Env {
   ADMIN_EMAILS: string;
   DATA_KEY_V1: string;
   LOCAL_ADMIN_PASSWORD?: string;
+  HAPP_PROFILE_TITLE?: string;
+  HAPP_UPDATE_INTERVAL_HOURS?: string;
+  HAPP_SUPPORT_URL?: string;
+  HAPP_PROFILE_WEB_PAGE_URL?: string;
+  HAPP_ANNOUNCE?: string;
 }
 
 export class HttpError extends Error {
