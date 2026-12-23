@@ -31,13 +31,16 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
       if (rules && !canRoute(row.config)) throw new HttpError(503, 'routing_conflict');
       const profile = render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
       if (!rules) return profile;
-      const { routing, outbounds } = compileRouting(profile, rules);
-      return { ...profile, routing, outbounds };
+      const { routing, outbounds, inbounds } = compileRouting(profile, rules, format);
+      return { ...profile, routing, outbounds, inbounds };
     }));
     const headers: Record<string, string> = { 'profile-title': 'xrpanel' };
     const routingHeader = rules && geoHeader(rules);
     if (routingHeader) headers.routing = routingHeader;
-    if (format === 'happ') headers['profile-update-interval'] = '1';
+    if (format === 'happ') {
+      headers['profile-update-interval'] = '1';
+      if (rules && (rules.domains.length || rules.geosite.length)) headers['sniffing-enable'] = '1';
+    }
     return reply(profiles, 200, headers);
   }
   if (url.pathname === '/api/v1/agent/state' && request.method === 'GET') {

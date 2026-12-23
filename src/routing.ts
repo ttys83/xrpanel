@@ -3,7 +3,9 @@ import { HttpError } from './security';
 import { object } from './config';
 
 const kinds = ['domains', 'ips', 'geosite', 'geoip'] as const;
+const sniffingProtocols = ['http', 'tls', 'quic'];
 export type RoutingRules = Record<typeof kinds[number], string[]>;
+type ClientFormat = 'onexray' | 'happ';
 const categorySets = {
   geosite: new Set(geoData.geosite.categories),
   geoip: new Set(geoData.geoip.categories),
@@ -90,7 +92,26 @@ export function canRoute(template: string) {
     && (routing.rules === undefined || (Array.isArray(routing.rules) && routing.rules.length === 0)));
 }
 
-export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules) {
+function sniffingInbounds(profile: Record<string, unknown>, format: ClientFormat, hasDomains: boolean): Record<string, unknown>[] | undefined {
+  const inbounds = profile.inbounds as Record<string, unknown>[] | undefined;
+  if (!hasDomains) return inbounds;
+  if (!inbounds?.length) {
+    // OneXray owns the platform-specific settings of the managed tunIn.
+    // Happ provisions its own ingress when the JSON has no listener.
+    return format === 'onexray'
+      ? [{ protocol: 'tun', tag: 'tunIn', settings: {},
+        sniffing: { enabled: true, routeOnly: true, destOverride: [...sniffingProtocols, 'fakedns'] } }]
+      : inbounds;
+  }
+  return inbounds.map(inbound => {
+    const sniffing = (inbound.sniffing ?? {}) as Record<string, unknown>;
+    const configured = Array.isArray(sniffing.destOverride) ? sniffing.destOverride : [];
+    return { ...inbound, sniffing: { ...sniffing, enabled: true, metadataOnly: false, routeOnly: true,
+      destOverride: [...new Set([...configured, ...sniffingProtocols])] } };
+  });
+}
+
+export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, format: ClientFormat) {
   const vless = object((profile.outbounds as unknown[])[0]);
   const proxyTag = typeof vless.tag === 'string' && vless.tag ? vless.tag : 'xrpanel-proxy';
   const directTag = proxyTag === 'xrpanel-direct' ? 'xrpanel-direct-1' : 'xrpanel-direct';
@@ -103,7 +124,10 @@ export function compileRouting(profile: Record<string, unknown>, rules: RoutingR
       ...(ips.length ? [{ type: 'field', ip: ips, outboundTag: directTag }] : []),
     ],
   };
-  return { proxyTag, directTag, routing, outbounds: [{ ...vless, tag: proxyTag }, { protocol: 'freedom', tag: directTag }] };
+  return {
+    proxyTag, directTag, routing, inbounds: sniffingInbounds(profile, format, domains.length > 0),
+    outbounds: [{ ...vless, tag: proxyTag }, { protocol: 'freedom', tag: directTag }],
+  };
 }
 
 export function geoHeader(rules: RoutingRules) {

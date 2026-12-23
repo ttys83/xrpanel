@@ -15,7 +15,7 @@
 | `POST /api/v1/admin/routes` | `{name,domains,ips,geosite,geoip}`. Списки передаются массивами строк. Возвращает `{id,version}` |
 | `PATCH /api/v1/admin/routes/{id}` | Те же поля и ожидаемый `version`. Возвращает `{id,version}` |
 | `DELETE /api/v1/admin/routes/{id}` | `{version}`. Возвращает `{id}` или `409`, если набор используется либо его версия устарела |
-| `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Возвращает `{default_outbound,direct_outbound,routing,geodata_version}` без UUID. При конфликте шаблона возвращает `409` |
+| `POST /api/v1/admin/routes/preview` | `{node_id,format,domains,ips,geosite,geoip}`. Возвращает `{default_outbound,direct_outbound,routing,inbounds,geodata_version}` без UUID. В `inbounds` входят теги, протоколы и настройки sniffing. При конфликте шаблона возвращает `409` |
 | `GET /sub/{token}?format=onexray\|happ` | JSON-массив профилей. Для набора с категориями передаёт заголовок `routing` с адресами DAT. `400` при неверном формате, `404` при отсутствии доступа, `503` если готовых профилей нет |
 | `GET /healthz` | `{ok:true}` |
 

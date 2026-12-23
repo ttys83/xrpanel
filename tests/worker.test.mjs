@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createServer as createTLSServer } from 'node:https';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
@@ -198,6 +199,10 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
   const preview = await admin('routes/preview', 'POST', { ...routeInput, node_id: firstNode.id, format: 'onexray' });
   assert.equal(preview.status, 200);
   assert.equal(preview.data.default_outbound, 'proxy');
+  assert.deepEqual(preview.data.inbounds, [{
+    tag: 'tunIn', protocol: 'tun',
+    sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls', 'quic', 'fakedns'] },
+  }]);
   assert.match(preview.data.geodata_version, /^\d{12}$/);
   assert.doesNotMatch(JSON.stringify(preview.data), /UUID|credential|vless|vpn\.example/);
   assert.deepEqual(preview.data.routing.rules.map(rule => rule.domain ?? rule.ip), [
@@ -219,7 +224,15 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
       assert.equal(client.outbounds[1].protocol, 'freedom');
       assert.deepEqual(client.routing, preview.data.routing);
     }
-    if (format === 'happ') assert.equal(subscription.data[0].inbounds[0].protocol, 'socks');
+    if (format === 'happ') {
+      assert.equal(subscription.headers.get('sniffing-enable'), '1');
+      assert.deepEqual(subscription.data[0].inbounds[0], {
+        tag: 'socks', listen: '127.0.0.1', port: 10808, protocol: 'socks',
+        sniffing: { enabled: true, metadataOnly: false, routeOnly: true, destOverride: ['http', 'tls', 'quic'] },
+      });
+    } else {
+      assert.deepEqual(subscription.data[0].inbounds[0].sniffing, preview.data.inbounds[0].sniffing);
+    }
   }
   assert.equal((await admin('routes/' + firstSet, 'DELETE', { version: 1 })).data.error, 'route_set_in_use');
   assert.equal((await admin('routes/' + firstSet, 'PATCH', { ...routeInput, name: 'Другой набор', version: 1 })).data.error,
@@ -238,6 +251,18 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
   assert.equal(unchanged.headers.get('routing'), null);
   assert.deepEqual(unchanged.data, original);
   assert.equal((await admin('routes/' + firstSet, 'DELETE', { version: 2 })).status, 200);
+
+  const appManaged = (await admin('nodes', 'POST', {
+    label: 'route-app-managed', inbound: 'vless', transport: 'reality', onexray: profile,
+    happ: { ...profile, inbounds: [] },
+  })).data;
+  const appManagedUser = (await admin('users', 'POST', {
+    ...u.body, nodes: [appManaged.id], route_set_id: secondSet,
+  })).data;
+  await report(appManaged, appManagedUser.id, 1, 'ready');
+  const appManagedHapp = await sub(appManagedUser.token, 'happ');
+  assert.equal(appManagedHapp.headers.get('sniffing-enable'), '1');
+  assert.deepEqual(appManagedHapp.data[0].inbounds, []);
 
   const happ = { ...profile, routing: { rules: [{ type: 'field', domain: ['domain:old.example'], outboundTag: 'proxy' }] } };
   const conflict = (await admin('nodes', 'POST', {
@@ -290,7 +315,8 @@ test('real Xray: GeoData loads and explicit routes use the expected exit',
     await mkdir(path.join(cwd, '.wrangler'), { recursive: true });
     const directory = await mkdtemp(path.join(cwd, '.wrangler', 'routing-integration-'));
     const env = { ...process.env, XRAY_LOCATION_ASSET: path.resolve(geoAssets) };
-    const target = () => createServer((request, response) => response.end(request.socket.remoteAddress));
+    const echoSource = (request, response) => response.end(request.socket.remoteAddress);
+    const target = () => createServer(echoSource);
     const targets = [target(), target(), target()];
     let client;
     const logs = [];
@@ -307,7 +333,7 @@ test('real Xray: GeoData loads and explicit routes use the expected exit',
     }
     try {
       const routeSet = (await admin('routes', 'POST', {
-        name: 'Проверка ядра', domains: ['direct.test'], ips: ['127.0.0.2/32', '::1/128'],
+        name: 'Проверка ядра', domains: ['direct.test', 'sniff-only.test'], ips: ['127.0.0.2/32', '::1/128'],
         geosite: ['private'], geoip: ['ca'],
       })).data;
       const node = await register('routing-core');
@@ -326,19 +352,35 @@ test('real Xray: GeoData loads and explicit routes use the expected exit',
       // Give the default outbound a separate loopback source address to observe the route chosen by Xray.
       one.outbounds[0] = { tag: one.outbounds[0].tag, protocol: 'freedom', sendThrough: '127.0.0.2' };
       one.outbounds[1].streamSettings = { sockopt: { domainStrategy: 'UseIP' } };
-      one.inbounds = [{ protocol: 'socks', listen: '127.0.0.1', port: socksPort }];
-      one.dns = { hosts: { 'direct.test': '127.0.0.1', 'resolved.test': '127.0.0.2', localhost: '127.0.0.1' },
+      one.inbounds = [{ protocol: 'socks', listen: '127.0.0.1', port: socksPort, sniffing: one.inbounds[0].sniffing }];
+      one.dns = { hosts: { 'direct.test': '127.0.0.1', 'sniff-only.test': '127.0.0.2',
+        'resolved.test': '127.0.0.2', localhost: '127.0.0.1' },
         servers: ['localhost'] };
       const clientFile = await configuration('client', one);
       client = startCore(clientFile);
-      async function exit(host, port) {
+      async function exit(host, port, httpHost) {
         const { stdout } = await execute('curl', [
           '--fail', '--silent', '--show-error', '--max-time', '2', '--noproxy', '', '--proxy', 'socks5h://127.0.0.1:' + socksPort,
+          ...(httpHost ? ['--header', 'Host: ' + httpHost] : []),
           'http://' + host + ':' + port,
         ]);
         return stdout;
       }
       await eventually(async () => await exit('127.0.0.1', targetPort) === '127.0.0.2');
+      assert.equal(await exit('127.0.0.1', targetPort, 'sniff-only.test'), '127.0.0.1');
+      const keyFile = path.join(directory, 'tls-key.pem');
+      const certFile = path.join(directory, 'tls-cert.pem');
+      await execute('openssl', ['req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-noenc', '-days', '1', '-subj', '/CN=sniff-only.test', '-addext', 'subjectAltName=DNS:sniff-only.test',
+        '-keyout', keyFile, '-out', certFile]);
+      const tlsTarget = createTLSServer({ key: await readFile(keyFile), cert: await readFile(certFile) }, echoSource);
+      targets.push(tlsTarget);
+      const tlsPort = await listen(tlsTarget);
+      const { stdout } = await execute('curl', [
+        '--fail', '--silent', '--show-error', '--max-time', '2', '--noproxy', '', '--proxy', 'socks5://127.0.0.1:' + socksPort,
+        '--resolve', 'sniff-only.test:' + tlsPort + ':127.0.0.1', '--cacert', certFile, 'https://sniff-only.test:' + tlsPort,
+      ]);
+      assert.equal(stdout, '127.0.0.1');
       assert.equal(await exit('direct.test', targetPort), '127.0.0.1');
       assert.equal(await exit('127.0.0.2', rangePort), '127.0.0.1');
       assert.equal(await exit('[::1]', ipv6Port), '::1');
