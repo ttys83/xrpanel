@@ -28,7 +28,8 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     if (happInbound.length && (happInbound.length !== 1 || happInbound[0] !== 'socks' || format !== 'happ')) {
       throw new HttpError(400, 'invalid_happ_inbound');
     }
-    const fallbackInbound = format === 'onexray' ? 'tun' : happInbound.length ? 'socks' : undefined;
+    const useHappSocks = happInbound.length === 1;
+    const fallbackInbound = format === 'onexray' ? 'tun' : useHappSocks ? 'socks' : undefined;
     const rows = await subscriptionRows(env, match[1], format, Date.now());
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
     const rules = rows[0].route_rules === null ? null : JSON.parse(rows[0].route_rules) as RoutingRules;
@@ -44,6 +45,7 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     if (routingHeader) headers.routing = routingHeader;
     if (format === 'happ') {
       headers['profile-update-interval'] = '1';
+      if (useHappSocks) headers['tun-type'] = 'xray';
       if (rules && (rules.domains.length || rules.geosite.length)) headers['sniffing-enable'] = '1';
     }
     return reply(profiles, 200, headers);

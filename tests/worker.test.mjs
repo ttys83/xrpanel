@@ -262,12 +262,14 @@ test('named route sets: migration, preview, same links, pinned geo assets and co
   await report(appManaged, appManagedUser.id, 1, 'ready');
   const appManagedHapp = await sub(appManagedUser.token, 'happ');
   assert.equal(appManagedHapp.headers.get('sniffing-enable'), '1');
+  assert.equal(appManagedHapp.headers.get('tun-type'), null);
   assert.deepEqual(appManagedHapp.data[0].inbounds, []);
   const rolledBack = await sub(appManagedUser.token, 'happ&happ_tun=xray');
   assert.equal(rolledBack.status, 200);
   assert.deepEqual(rolledBack.data, appManagedHapp.data);
   const withSocks = await sub(appManagedUser.token, 'happ&happ_inbound=socks');
   assert.equal(withSocks.status, 200);
+  assert.equal(withSocks.headers.get('tun-type'), 'xray');
   assert.deepEqual(withSocks.data[0], {
     ...appManagedHapp.data[0],
     inbounds: [{

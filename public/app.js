@@ -443,8 +443,9 @@ function copyButton(input, label) {
 
 function showLinks(user, token) {
   open('Подписка · ' + user.name);
-  for (const [label, format] of [['OneXray', 'onexray'], ['Happ', 'happ']]) {
-    const input = field(label, 'text', state.publicOrigin + '/sub/' + token + '?format=' + format);
+  const links = [['OneXray', 'format=onexray'], ['Happ', 'format=happ&happ_inbound=socks']];
+  for (const [label, query] of links) {
+    const input = field(label, 'text', state.publicOrigin + '/sub/' + token + '?' + query);
     input.readOnly = true;
     copyButton(input, 'Копировать ' + label);
   }
