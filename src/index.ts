@@ -3,7 +3,7 @@ import { render } from './config';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
-import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
+import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
 
 const securityHeaders = {
   'Cache-Control': 'private, no-store',
@@ -106,8 +106,13 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
     if (user[2] && request.method === 'POST') return reply(await subscriptionToken(env, actor, user[1], true));
     if (!user[2] && request.method === 'PATCH') return reply(await updateUser(env, actor, user[1], await readObject(request)));
   }
-  const node = /^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})\/key$/.exec(path);
-  if (node && request.method === 'POST') return reply(await rotateNodeKey(env, actor, node[1]));
+  const node = /^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})(\/key)?$/.exec(path);
+  if (node) {
+    if (node[2] && request.method === 'POST') return reply(await rotateNodeKey(env, actor, node[1]));
+    if (!node[2] && request.method === 'PATCH') {
+      return reply(await renameNode(env, actor, node[1], await readObject(request)));
+    }
+  }
   if (request.method === 'GET' && ['/', '/app.js', '/style.css'].includes(path)) {
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);

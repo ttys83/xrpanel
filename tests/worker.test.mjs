@@ -140,6 +140,28 @@ test('D1 lifecycle, access isolation, partial subscription, expiry and hostile i
   assert.equal(one.data[0].remarks, 'xrpanel | test-reality');
   assert.equal(one.data[0].outbounds[0].settings.vnext[0].users[0].id, aState.entries[0].uuid);
   assert.equal(one.data[0].inbounds, undefined);
+  const nodePath = 'nodes/' + a.id;
+  assert.equal((await admin(nodePath, 'PATCH', { label: 'other' }, 'https://other.example')).status, 403);
+  assert.equal((await admin(nodePath, 'PATCH', { label: ' ' })).status, 400);
+  assert.equal((await admin('nodes/' + crypto.randomUUID(), 'PATCH', { label: 'missing' })).status, 404);
+  assert.equal((await admin(nodePath, 'PATCH', { label: 'test-xhttp' })).data.error, 'node_exists');
+  const beforeRename = (await state(a)).data;
+  const rename = await admin(nodePath, 'PATCH', { label: '  Test renamed  ' });
+  assert.equal(rename.status, 200);
+  assert.deepEqual(rename.data, { id: a.id, label: 'Test renamed' });
+  assert.equal((await admin(nodePath, 'PATCH', { label: 'Test renamed' })).status, 200);
+  const afterRename = (await state(a)).data;
+  assert.equal(afterRename.generation, beforeRename.generation);
+  assert.deepEqual(afterRename.entries, beforeRename.entries);
+  const renamed = await sub(first.token);
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data[0].remarks, 'xrpanel | Test renamed');
+  assert.deepEqual(renamed.data[0].outbounds, one.data[0].outbounds);
+  const renameState = (await admin('state')).data;
+  assert.equal(renameState.nodes.find(node => node.id === a.id).label, 'Test renamed');
+  assert.deepEqual(renameState.audit.filter(event => event.action === 'node.renamed').map(event => event.target),
+    ['Test renamed']);
+
   const happ = await sub(first.token, 'happ');
   assert.equal(happ.headers.get('profile-update-interval'), '1');
   assert.equal(happ.data[0].inbounds[0].protocol, 'socks');

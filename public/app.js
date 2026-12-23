@@ -24,6 +24,7 @@ const errors = {
   invalid_transport: 'Параметры JSON не соответствуют выбранному транспорту.',
   mismatched_flow: 'Значение flow должно совпадать в обоих шаблонах.',
   node_exists: 'Сервер с таким именем уже есть.',
+  node_missing: 'Сервер не найден.',
   service_unavailable: 'Сервис временно недоступен.',
   invalid_nodes: 'Выбранный набор серверов недоступен.',
   invalid_input: 'Проверь обязательные поля.',
@@ -180,11 +181,16 @@ function render() {
     toolbar.append(input);
     list.append(toolbar, userTable());
   } else if (page === 'nodes') {
-    const rows = state.nodes.map(server => [
-      server.label, server.inbound, server.transport === 'reality' ? 'RAW / REALITY' : 'XHTTP / TLS',
-      time(server.last_seen), button('Сменить ключ', () => nodeKeyDialog(server)),
-    ]);
-    list.append(table(['Сервер', 'Inbound', 'Транспорт', 'Последний контакт', 'Агент'], rows, 'Добавь первый узел Xray.'));
+    const rows = state.nodes.map(server => {
+      const controls = node('div', undefined, 'row-actions');
+      controls.append(
+        button('Переименовать', () => nodeRenameDialog(server)),
+        button('Сменить ключ', () => nodeKeyDialog(server)),
+      );
+      return [server.label, server.inbound, server.transport === 'reality' ? 'RAW / REALITY' : 'XHTTP / TLS',
+        time(server.last_seen), controls];
+    });
+    list.append(table(['Сервер', 'Inbound', 'Транспорт', 'Последний контакт', 'Действия'], rows, 'Добавь первый узел Xray.'));
   } else if (page === 'routes') {
     const rows = state.routeSets.map(set => {
       const controls = node('div', undefined, 'row-actions');
@@ -201,6 +207,7 @@ function render() {
   } else {
     const actionLabels = {
       'node.created': 'Добавлен сервер',
+      'node.renamed': 'Переименован сервер',
       'node.key_rotated': 'Сменён ключ агента',
       'user.created': 'Создан пользователь',
       'user.updated': 'Изменён пользователь',
@@ -508,6 +515,19 @@ function showKey(result) {
   fields.append(node('p', 'Ключ показывается один раз. Сохрани его в окружении агента.'));
   copyButton(id, 'Копировать ID');
   copyButton(key, 'Копировать ключ');
+}
+
+function nodeRenameDialog(server) {
+  open('Переименовать сервер');
+  const label = field('Имя сервера', 'text', server.label);
+  label.required = true;
+  label.maxLength = 60;
+  label.focus();
+  submit('Сохранить', async () => {
+    await api('nodes/' + server.id, 'PATCH', { label: label.value });
+    dialog.close();
+    await refresh();
+  });
 }
 
 function nodeKeyDialog(server) {

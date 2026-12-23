@@ -6,6 +6,7 @@
 | --- | --- |
 | `GET /api/v1/admin/state` | `{nodes, users, assignments, audit, routeSets, publicOrigin}` без секретов. У наборов есть `rules`, `version` и `user_count` |
 | `POST /api/v1/admin/nodes` | `{label, inbound, transport, onexray, happ}`. Транспорт `reality` или `xhttp`. Возвращает `{id, key}` |
+| `PATCH /api/v1/admin/nodes/{id}` | `{label}`. Возвращает `{id, label}`. Имя должно быть уникальным. |
 | `POST /api/v1/admin/nodes/{id}/key` | Смена ключа агента, возвращает `{id, key}` |
 | `POST /api/v1/admin/users` | `{name, enabled, expires_at, nodes, route_set_id?}`. Срок и набор допускают `null`, узлы передаются массивом ID. Возвращает `{id, token}` |
 | `PATCH /api/v1/admin/users/{id}` | Полное состояние, как при создании, плюс ожидаемый `version`. Возвращает `{id, version}` или `409` |

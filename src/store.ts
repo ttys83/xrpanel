@@ -146,6 +146,22 @@ export async function addNode(env: Env, actor: string, input: Record<string, unk
   return { id, key };
 }
 
+export async function renameNode(env: Env, actor: string, id: string, input: Record<string, unknown>) {
+  const label = stringField(input.label, 1, 60);
+  const condition = 'id=? AND label<>? AND NOT EXISTS (SELECT 1 FROM nodes WHERE label=?)';
+  const params = [id, label, label];
+  const [, , current] = await env.DB.batch<{ label: string }>([
+    statement(env, 'INSERT INTO audit (at,actor,action,target) SELECT ?,?,?,? FROM nodes WHERE ' + condition,
+      Date.now(), actor, 'node.renamed', label, ...params),
+    statement(env, 'UPDATE nodes SET label=? WHERE ' + condition, label, ...params),
+    statement(env, 'SELECT label FROM nodes WHERE id=?', id),
+  ]);
+  const node = current.results[0];
+  if (!node) throw new HttpError(404, 'node_missing');
+  if (node.label !== label) throw new HttpError(409, 'node_exists');
+  return { id, label };
+}
+
 export async function rotateNodeKey(env: Env, actor: string, id: string) {
   const key = secret();
   const result = await env.DB.batch([
