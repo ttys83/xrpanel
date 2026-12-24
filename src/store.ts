@@ -284,19 +284,29 @@ export async function subscriptionToken(env: Env, actor: string, id: string, rot
   return { token };
 }
 
-export async function subscriptionRows(env: Env, token: string, format: string, now: number) {
+async function profileRows(env: Env, user: { token: string } | { id: string }, format: string, now: number) {
   const column = format === 'happ' ? 'n.happ' : 'n.onexray';
+  const byToken = 'token' in user;
+  const identity = byToken ? await hash(user.token) : user.id;
   // A single statement reads authorization and the profiles from the same database snapshot.
   const result = await statement(env,
     'SELECT u.id AS user_id,u.expires_at,n.id AS node_id,n.label,' + column + ' AS config,a.credential,r.rules AS route_rules FROM users u '
     + 'LEFT JOIN route_sets r ON r.id=u.route_set_id '
     + 'LEFT JOIN (assignments a JOIN nodes n ON n.id=a.node_id) ON a.user_id=u.id '
     + "AND a.selected=1 AND a.reported_version=a.desired_version AND a.reported='ready' "
-    + 'WHERE u.token_hash=? AND u.enabled=1 AND (u.expires_at IS NULL OR u.expires_at>?) ORDER BY n.label',
-    await hash(token), now).all<{ user_id: string; node_id: string | null; label: string; config: string;
+    + `WHERE ${byToken ? 'u.token_hash' : 'u.id'}=? AND u.enabled=1 AND (u.expires_at IS NULL OR u.expires_at>?) ORDER BY n.label`,
+    identity, now).all<{ user_id: string; node_id: string | null; label: string; config: string;
       credential: string; route_rules: string | null; expires_at: number | null }>();
-  if (!result.results.length) throw new HttpError(404, 'subscription_missing');
+  if (byToken && !result.results.length) throw new HttpError(404, 'subscription_missing');
   return result.results.filter(row => row.node_id !== null);
+}
+
+export function subscriptionRows(env: Env, token: string, format: string, now: number) {
+  return profileRows(env, { token }, format, now);
+}
+
+export function userLinkRows(env: Env, id: string, now: number) {
+  return profileRows(env, { id }, 'onexray', now);
 }
 
 export async function nodeIdentity(env: Env, authorization: string | null) {

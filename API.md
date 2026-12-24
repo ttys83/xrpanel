@@ -10,7 +10,7 @@
 | `POST /api/v1/admin/nodes/{id}/key` | Смена ключа агента, возвращает `{id, key}` |
 | `POST /api/v1/admin/users` | `{name, enabled, expires_at, nodes, route_set_id?}`. Срок и набор допускают `null`, узлы передаются массивом ID. Возвращает `{id, token}` |
 | `PATCH /api/v1/admin/users/{id}` | Полное состояние, как при создании, плюс ожидаемый `version`. Возвращает `{id, version}` или `409` |
-| `GET /api/v1/admin/users/{id}/link` | Возвращает текущий `{token}` |
+| `GET /api/v1/admin/users/{id}/link` | Возвращает `{token, vless:[{label,url}]}`. Каждая ссылка `vless://` соответствует готовому назначению с действующим доступом |
 | `POST /api/v1/admin/users/{id}/link` | Отзывает прежний URL, возвращает новый `{token}` |
 | `GET /api/v1/admin/routes/catalog` | `{version, geosite, geoip}` с доступными категориями |
 | `POST /api/v1/admin/routes` | `{name,domains,ips,geosite,geoip}`. Списки передаются массивами строк. Возвращает `{id,version}` |

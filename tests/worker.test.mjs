@@ -198,6 +198,71 @@ test('D1 lifecycle, access isolation, partial subscription, expiry and hostile i
   assert.doesNotMatch(JSON.stringify(audit), new RegExp(first.token + '|' + aState.entries[0].uuid));
 });
 
+test('admin can copy a VLESS URI for each ready server assigned to the user', async () => {
+  const reality = structuredClone(profile);
+  const realityOutbound = reality.outbounds[0];
+  realityOutbound.settings = {
+    address: '2001:db8::1', port: 8443, id: '{{UUID}}', encryption: 'none', flow: 'xtls-rprx-vision',
+  };
+  realityOutbound.streamSettings.network = 'raw';
+  realityOutbound.streamSettings.realitySettings = {
+    serverName: 'reality.example', password: 'reality-public-key',
+    fingerprint: 'chrome', shortId: '0123abcd', spiderX: '/a b?c=d',
+  };
+  const http = structuredClone(xhttp);
+  Object.assign(http.outbounds[0].streamSettings.tlsSettings, { fingerprint: 'firefox', alpn: ['h2', 'http/1.1'] });
+  http.outbounds[0].streamSettings.xhttpSettings = {
+    host: 'http.example', path: '/encoded path?x=y', mode: 'stream-up', extra: { noGRPCHeader: true },
+  };
+  const makeNode = async (label, transport, template) => {
+    const response = await admin('nodes', 'POST', { label, inbound: 'vless', transport, onexray: template, happ: template });
+    assert.equal(response.status, 201);
+    return response.data;
+  };
+  const a = await makeNode('A · REALITY', 'reality', reality);
+  const b = await makeNode('B · XHTTP', 'xhttp', http);
+  const user = await enroll('Прямые ссылки', [a.id, b.id]);
+  const path = 'users/' + user.id + '/link';
+  assert.equal((await req(root + path)).status, 401);
+  assert.deepEqual((await admin(path)).data, { token: user.token, vless: [] });
+
+  const aUuid = (await state(a)).data.entries.find(entry => entry.user_id === user.id).uuid;
+  const bUuid = (await state(b)).data.entries.find(entry => entry.user_id === user.id).uuid;
+  await report(a, user.id, 1, 'ready');
+  assert.deepEqual((await admin(path)).data.vless.map(link => link.label), ['A · REALITY']);
+  await report(b, user.id, 1, 'ready');
+
+  const { vless } = (await admin(path)).data;
+  assert.deepEqual(vless.map(link => link.label), ['A · REALITY', 'B · XHTTP']);
+  const [aUrl, bUrl] = vless.map(link => new URL(link.url));
+  assert.equal(aUrl.protocol, 'vless:');
+  assert.equal(aUrl.username, aUuid);
+  assert.equal(aUrl.host, '[2001:db8::1]:8443');
+  assert.equal(decodeURIComponent(aUrl.hash.slice(1)), 'xrpanel | A · REALITY');
+  assert.deepEqual(Object.fromEntries(aUrl.searchParams), {
+    encryption: 'none', flow: 'xtls-rprx-vision', type: 'tcp', security: 'reality', sni: 'reality.example',
+    pbk: 'reality-public-key', fp: 'chrome', sid: '0123abcd', spx: '/a b?c=d',
+  });
+  assert.equal(bUrl.protocol, 'vless:');
+  assert.equal(bUrl.username, bUuid);
+  assert.equal(bUrl.host, 'vpn.example:443');
+  assert.deepEqual(Object.fromEntries(bUrl.searchParams), {
+    encryption: 'none', type: 'xhttp', security: 'tls', sni: 'vpn.example', fp: 'firefox', alpn: 'h2,http/1.1',
+    host: 'http.example', path: '/encoded path?x=y', mode: 'stream-up', extra: '{"noGRPCHeader":true}',
+  });
+
+  const invalid = structuredClone(reality);
+  invalid.outbounds[0].settings.address = 'invalid\\host';
+  const invalidNode = await makeNode('C · Некорректный адрес', 'reality', invalid);
+  const legacyUser = await enroll('Старый шаблон', [invalidNode.id]);
+  await report(invalidNode, legacyUser.id, 1, 'ready');
+  assert.deepEqual((await admin('users/' + legacyUser.id + '/link')).data, { token: legacyUser.token, vless: [] });
+
+  const disabled = await admin('users/' + user.id, 'PATCH', { ...user.body, enabled: false, version: 1 });
+  assert.equal(disabled.status, 200);
+  assert.deepEqual((await admin(path)).data.vless, []);
+});
+
 test('named route sets: migration, preview, same links, pinned geo assets and conflict checks', async () => {
   assert.equal((await admin('state')).data.users.find(user => user.id === manualId).route_set_id, null);
   assert.equal((await req(root + 'routes/catalog')).status, 401);

@@ -114,3 +114,43 @@ export function render(template: string, credential: string, label: string) {
   profile.remarks = 'xrpanel | ' + label;
   return profile;
 }
+
+export function vlessUrl(template: string, credential: string, label: string) {
+  if (!uuidPattern.test(credential)) throw new Error('Invalid stored credential');
+  const outbound = JSON.parse(template).outbounds[0];
+  const nested = outbound.settings.vnext?.[0];
+  const endpoint = nested ?? outbound.settings;
+  const user = nested ? nested.users[0] : outbound.settings;
+  const { address, port } = endpoint;
+  const host = address.includes(':') && !address.startsWith('[') ? '[' + address + ']' : address;
+  const server = URL.parse('https://' + host);
+  if (!server || server.pathname !== '/' || address.includes('\\')) return null;
+  const stream = outbound.streamSettings;
+  const xhttp = stream.network === 'xhttp';
+  const security = xhttp ? stream.tlsSettings : stream.realitySettings;
+  const query = new URLSearchParams({
+    encryption: user.encryption,
+    type: xhttp ? 'xhttp' : 'tcp',
+    security: stream.security,
+    sni: security.serverName,
+  });
+  const add = (name: string, value: unknown) => {
+    if (typeof value === 'string' && value) query.set(name, value);
+  };
+  add('flow', user.flow);
+  add('fp', security.fingerprint);
+  if (xhttp) {
+    const settings = stream.xhttpSettings;
+    add('alpn', Array.isArray(security.alpn) ? security.alpn.join(',') : undefined);
+    add('host', settings?.host);
+    add('path', settings?.path);
+    add('mode', settings?.mode);
+    add('extra', JSON.stringify(settings?.extra));
+  } else {
+    add('pbk', security.password ?? security.publicKey);
+    add('sid', security.shortId);
+    add('spx', security.spiderX);
+  }
+
+  return `vless://${credential}@${server.hostname}:${port}?${query.toString().replaceAll('+', '%20')}#${encodeURIComponent('xrpanel | ' + label)}`;
+}

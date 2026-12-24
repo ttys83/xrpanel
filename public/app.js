@@ -224,13 +224,13 @@ function render() {
   }
 }
 
-function field(label, kind, value = '') {
+function field(label, kind, value = '', parent = fields) {
   const wrapper = node('label', label);
   const input = node(kind === 'textarea' || kind === 'select' ? kind : 'input');
   if (input.tagName === 'INPUT') input.type = kind;
   input.value = value;
   wrapper.append(input);
-  fields.append(wrapper);
+  parent.append(wrapper);
   return input;
 }
 
@@ -302,7 +302,7 @@ function userDialog(user) {
       route_set_id: routeSet.value || null,
     });
     await refresh();
-    if (response.token) showLinks({ id: response.id, name: name.value }, response.token);
+    if (response.token) await linkDialog({ id: response.id, name: name.value });
     else dialog.close();
   });
 }
@@ -437,7 +437,7 @@ function removeRouteSet(set) {
   });
 }
 
-function copyButton(input, label) {
+function copyButton(input, label, parent = actions) {
   const copy = button(label, async () => {
     try {
       await navigator.clipboard.writeText(input.value);
@@ -447,10 +447,10 @@ function copyButton(input, label) {
       inform(formMessage, 'Ссылка выделена. Её можно скопировать вручную.');
     }
   });
-  actions.append(copy);
+  parent.append(copy);
 }
 
-function showLinks(user, token) {
+function showLinks(user, { token, vless }) {
   open('Подписка · ' + user.name);
   const links = [
     ['OneXray', 'format=onexray'],
@@ -462,12 +462,24 @@ function showLinks(user, token) {
     input.readOnly = true;
     copyButton(input, 'Копировать ' + label);
   }
+  const direct = node('fieldset');
+  direct.append(node('legend', 'Прямые ссылки VLESS'));
+  if (!vless.length) direct.append(node('p', 'Ссылки VLESS появятся после выдачи доступа на сервере.'));
+  for (const { label, url } of vless) {
+    const name = 'VLESS · ' + label;
+    const row = node('div');
+    const input = field(name, 'text', url, row);
+    input.readOnly = true;
+    copyButton(input, 'Копировать ' + name, row);
+    direct.append(row);
+  }
+  fields.append(direct);
   actions.append(button('Сменить ссылку', () => {
     open('Сменить ссылку?');
     fields.append(node('p', 'Прежний URL перестанет выдавать подписку. После смены новый URL нужно импортировать в клиент.'));
     submit('Сменить ссылку', async () => {
-      const response = await api('users/' + user.id + '/link', 'POST');
-      showLinks(user, response.token);
+      await api('users/' + user.id + '/link', 'POST');
+      await linkDialog(user);
       await refresh();
     });
   }));
@@ -475,11 +487,17 @@ function showLinks(user, token) {
 
 async function linkDialog(user) {
   open('Подписка · ' + user.name);
-  fields.append(node('p', 'Загрузка ссылки…'));
+  const loading = node('p', 'Загрузка ссылок…');
+  fields.append(loading);
   try {
     const response = await api('users/' + user.id + '/link');
-    if (dialog.open && $('#dialog-title').textContent === 'Подписка · ' + user.name) showLinks(user, response.token);
-  } catch (error) { inform(formMessage, error.message); }
+    if (dialog.open && loading.isConnected) showLinks(user, response);
+  } catch (error) {
+    if (dialog.open && loading.isConnected) {
+      loading.remove();
+      inform(formMessage, error.message);
+    }
+  }
 }
 
 function nodeDialog() {

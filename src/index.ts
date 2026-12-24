@@ -1,9 +1,9 @@
 import { version } from '../package.json';
-import { render } from './config';
+import { render, vlessUrl } from './config';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
-import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser } from './store';
+import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser, userLinkRows } from './store';
 
 const securityHeaders = {
   'Cache-Control': 'private, no-store',
@@ -102,7 +102,16 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
   }
   const user = /^\/api\/v1\/admin\/users\/([a-f0-9-]{36})(\/link)?$/.exec(path);
   if (user) {
-    if (user[2] && request.method === 'GET') return reply(await subscriptionToken(env, actor, user[1], false));
+    if (user[2] && request.method === 'GET') {
+      const { token } = await subscriptionToken(env, actor, user[1], false);
+      const rows = await userLinkRows(env, user[1], Date.now());
+      const links = await Promise.all(rows.map(async row => {
+        const credential = await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential);
+        const url = vlessUrl(row.config, credential, row.label);
+        return url === null ? null : { label: row.label, url };
+      }));
+      return reply({ token, vless: links.filter(link => link !== null) });
+    }
     if (user[2] && request.method === 'POST') return reply(await subscriptionToken(env, actor, user[1], true));
     if (!user[2] && request.method === 'PATCH') return reply(await updateUser(env, actor, user[1], await readObject(request)));
   }
