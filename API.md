@@ -7,6 +7,8 @@
 | `GET /api/v1/admin/state` | `{nodes, users, assignments, audit, routeSets, publicOrigin}` без секретов. У наборов есть `rules`, `version` и `user_count` |
 | `POST /api/v1/admin/nodes` | `{label, inbound, transport, onexray, happ}`. Транспорт `reality` или `xhttp`. Возвращает `{id, key}` |
 | `PATCH /api/v1/admin/nodes/{id}` | `{label}`. Возвращает `{id, label}`. Имя должно быть уникальным. |
+| `GET /api/v1/admin/nodes/{id}/config` | `{id,label,inbound,transport,flow,onexray,happ,revision}`. JSON-шаблоны без ключа агента и UUID пользователей; `revision` — непрозрачный маркер текущей конфигурации. |
+| `PATCH /api/v1/admin/nodes/{id}/config` | `{label,inbound,transport,onexray,happ,revision}`. Возвращает `{id,label,revision}`. При несовпадении ревизии — `409 stale_version`; изменении inbound или flow — `409 node_agent_config_locked`. Конфликт с назначенными наборами маршрутов — `409 routing_conflict`. Ключ агента, назначения и UUID не меняются. |
 | `POST /api/v1/admin/nodes/{id}/key` | Смена ключа агента, возвращает `{id, key}` |
 | `POST /api/v1/admin/users` | `{name, enabled, expires_at, nodes, route_set_id?}`. Срок и набор допускают `null`, узлы передаются массивом ID. Возвращает `{id, token}` |
 | `PATCH /api/v1/admin/users/{id}` | Полное состояние, как при создании, плюс ожидаемый `version`. Возвращает `{id, version}` или `409` |

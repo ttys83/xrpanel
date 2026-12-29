@@ -162,6 +162,74 @@ export async function renameNode(env: Env, actor: string, id: string, input: Rec
   return { id, label };
 }
 
+interface NodeConfigRow {
+  id: string;
+  label: string;
+  inbound: string;
+  transport: 'reality' | 'xhttp';
+  flow: string;
+  onexray: string;
+  happ: string;
+}
+
+async function nodeConfigRow(env: Env, id: string) {
+  const row = await statement(env, 'SELECT id,label,inbound,transport,flow,onexray,happ FROM nodes WHERE id=?', id)
+    .first<NodeConfigRow>();
+  if (!row) throw new HttpError(404, 'node_missing');
+  return row;
+}
+
+function nodeRevision(row: NodeConfigRow) {
+  return hash(JSON.stringify([row.id, row.label, row.inbound, row.transport, row.flow, row.onexray, row.happ]));
+}
+
+export async function getNodeConfig(env: Env, id: string) {
+  const row = await nodeConfigRow(env, id);
+  return { ...row, onexray: JSON.parse(row.onexray), happ: JSON.parse(row.happ), revision: await nodeRevision(row) };
+}
+
+export async function updateNodeConfig(env: Env, actor: string, id: string, input: Record<string, unknown>) {
+  const current = await nodeConfigRow(env, id);
+  if (typeof input.revision !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.revision)) {
+    throw new HttpError(400, 'invalid_input');
+  }
+  if (input.revision !== await nodeRevision(current)) throw new HttpError(409, 'stale_version');
+  const label = stringField(input.label, 1, 60);
+  const inbound = stringField(input.inbound, 1, 100);
+  if (input.transport !== 'reality' && input.transport !== 'xhttp') throw new HttpError(400, 'invalid_transport');
+  const { one, happ, flow } = templates(input.onexray, input.happ, input.transport);
+  // The installed agent checks its configured inbound and rejects flow changes against its saved state.
+  if (inbound !== current.inbound || flow !== current.flow) throw new HttpError(409, 'node_agent_config_locked');
+  const next: NodeConfigRow = { id, label, inbound, transport: input.transport, flow, onexray: one, happ };
+  const revision = await nodeRevision(next);
+  if (revision === input.revision) return { id, label, revision };
+
+  // Compare only editable configuration, not last_seen or the agent key: polling and key rotation
+  // must not invalidate an edit or change assignments. Audit and write share one atomic D1 batch.
+  const incompatible = !canRoute(one) || !canRoute(happ);
+  const routeGuard = 'NOT EXISTS (SELECT 1 FROM assignments a JOIN users u ON u.id=a.user_id '
+    + 'WHERE a.node_id=nodes.id AND a.selected=1 AND u.route_set_id IS NOT NULL)';
+  const condition = 'id=? AND label=? AND inbound=? AND transport=? AND flow=? AND onexray=? AND happ=? '
+    + 'AND NOT EXISTS (SELECT 1 FROM nodes other WHERE other.label=? AND other.id<>?)'
+    + (incompatible ? ' AND ' + routeGuard : '');
+  const params = [id, current.label, current.inbound, current.transport, current.flow, current.onexray, current.happ, label, id];
+  const [, result] = await env.DB.batch([
+    statement(env, 'INSERT INTO audit (at,actor,action,target) SELECT ?,?,?,? FROM nodes WHERE ' + condition,
+      Date.now(), actor, 'node.config_updated', label, ...params),
+    statement(env, 'UPDATE nodes SET label=?,transport=?,onexray=?,happ=? WHERE ' + condition,
+      label, input.transport, one, happ, ...params),
+  ]);
+  if (!result.meta.changes) {
+    if (await nodeRevision(await nodeConfigRow(env, id)) !== input.revision) throw new HttpError(409, 'stale_version');
+    if (await statement(env, 'SELECT id FROM nodes WHERE label=? AND id<>?', label, id).first()) {
+      throw new HttpError(409, 'node_exists');
+    }
+    if (incompatible) throw new HttpError(409, 'routing_conflict');
+    throw new HttpError(409, 'stale_version');
+  }
+  return { id, label, revision };
+}
+
 export async function rotateNodeKey(env: Env, actor: string, id: string) {
   const key = secret();
   const result = await env.DB.batch([

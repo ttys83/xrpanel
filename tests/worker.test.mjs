@@ -709,3 +709,100 @@ test('real Xray and agent: add, block, preserve manual user, restart and expire 
       await rm(directory, { force: true, recursive: true });
     }
   });
+
+test('edit saved server configuration without changing agent credentials or user assignments', async () => {
+  const n = await register('editable-node');
+  const user = await enroll('Editable node user', [n.id]);
+  const initial = (await state(n)).data;
+  assert.deepEqual((await report(n, user.id, 1, 'ready')).data.applied, [true]);
+  const readyBefore = (await state(n)).data;
+  const path = 'nodes/' + n.id + '/config';
+  assert.equal((await req(root + path)).status, 401);
+  assert.equal((await req(root + path, { authorization: adminHeader, host: 'https://sub.example' })).status, 404);
+  const loaded = await admin(path);
+  assert.equal(loaded.status, 200);
+  const saved = loaded.data;
+  assert.equal(saved.id, n.id);
+  assert.equal(saved.inbound, 'vless');
+  assert.equal(saved.transport, 'reality');
+  assert.deepEqual(saved.onexray, profile);
+  assert.equal(saved.happ.inbounds[0].protocol, 'socks');
+  assert.match(saved.revision, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal('key' in saved || 'key_hash' in saved, false);
+  assert.equal('onexray' in (await admin('state')).data.nodes.find(v => v.id === n.id), false);
+  const edited = structuredClone(saved);
+  edited.label = 'Edited node';
+  for (const p of [edited.onexray, edited.happ]) {
+    p.outbounds[0].settings.vnext[0].address = 'new.example';
+    p.outbounds[0].settings.vnext[0].port = 8443;
+  }
+  assert.equal((await admin(path, 'PATCH', edited, 'https://other.example')).status, 403);
+  const changed = await admin(path, 'PATCH', edited);
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.data.revision, saved.revision);
+  assert.deepEqual((await admin(path)).data.onexray, edited.onexray);
+  assert.equal((await admin(path, 'PATCH', edited)).data.error, 'stale_version');
+  const agentAfter = (await state(n)).data;
+  assert.deepEqual(agentAfter, readyBefore);
+  assert.equal(agentAfter.entries[0].uuid, initial.entries[0].uuid);
+  for (const format of ['onexray', 'happ']) {
+    const result = await sub(user.token, format);
+    assert.equal(result.status, 200);
+    assert.equal(result.data[0].outbounds[0].settings.vnext[0].address, 'new.example');
+    assert.equal(result.data[0].outbounds[0].settings.vnext[0].users[0].id, initial.entries[0].uuid);
+  }
+  const direct = (await admin('users/' + user.id + '/link')).data;
+  assert.equal(direct.token, user.token);
+  assert.equal(new URL(direct.vless[0].url).hostname, 'new.example');
+  assert.equal((await admin('state')).data.audit.filter(e => e.action === 'node.config_updated' && e.target === edited.label).length, 1);
+  const current = (await admin(path)).data;
+  assert.equal((await admin(path, 'PATCH', { ...current, inbound: 'other' })).data.error, 'node_agent_config_locked');
+  const flow = structuredClone(current);
+  for (const p of [flow.onexray, flow.happ]) p.outbounds[0].settings.vnext[0].users[0].flow = 'xtls-rprx-vision';
+  assert.equal((await admin(path, 'PATCH', flow)).data.error, 'node_agent_config_locked');
+  assert.equal((await admin(path, 'PATCH', { ...current, onexray: { ...profile, privateKey: 'fixture' } })).status, 400);
+  const other = await register('already-existing-node');
+  assert.equal((await admin(path, 'PATCH', { ...current, label: 'already-existing-node' })).data.error, 'node_exists');
+  assert.equal((await admin('nodes/' + crypto.randomUUID() + '/config')).status, 404);
+  assert.equal((await admin(path, 'PATCH', current)).status, 200);
+  assert.deepEqual((await admin(path)).data, current);
+  assert.equal((await admin('state')).data.audit.filter(e => e.action === 'node.config_updated' && e.target === edited.label).length, 1);
+  assert.equal((await state(other)).status, 200);
+});
+
+test('editing a server rejects stale and route-conflicting configurations', async () => {
+  const n = await register('routed editable node');
+  const route = await admin('routes', 'POST', { ...routeInput, name: 'Edit node routing test' });
+  assert.equal(route.status, 201);
+  const u = await enroll('Edit routed user', [n.id]);
+  assert.equal((await admin('users/' + u.id, 'PATCH', { ...u.body, version: 1, route_set_id: route.data.id })).status, 200);
+  const path = 'nodes/' + n.id + '/config';
+  const original = (await admin(path)).data;
+  const conflict = structuredClone(original);
+  conflict.onexray.routing = { rules: [{ type: 'field', domain: ['example.com'], outboundTag: 'proxy' }] };
+  assert.equal((await admin(path, 'PATCH', conflict)).data.error, 'routing_conflict');
+  assert.deepEqual((await admin(path)).data, original);
+  await admin('nodes/' + n.id, 'PATCH', { label: 'routed node renamed' });
+  assert.equal((await admin(path, 'PATCH', original)).data.error, 'stale_version');
+});
+
+test('parallel server configuration edits preserve the winning revision and support a matching transport', async () => {
+  const n = await register('parallel edit node');
+  const path = 'nodes/' + n.id + '/config';
+  const original = (await admin(path)).data;
+  const first = { ...original, label: 'parallel edit first' };
+  const second = { ...original, label: 'parallel edit second' };
+  const attempts = await Promise.all([admin(path, 'PATCH', first), admin(path, 'PATCH', second)]);
+  assert.deepEqual(attempts.map(result => result.status).sort(), [200, 409]);
+  const winner = attempts.find(result => result.status === 200).data;
+  assert.equal(attempts.find(result => result.status === 409).data.error, 'stale_version');
+  const current = (await admin(path)).data;
+  assert.equal(current.label, winner.label);
+  assert.equal(current.revision, winner.revision);
+  assert.equal((await admin('state')).data.audit.filter(event => event.action === 'node.config_updated'
+    && [first.label, second.label].includes(event.target)).length, 1);
+  assert.equal((await admin(path, 'PATCH', { ...current, transport: 'xhttp' })).data.error, 'invalid_transport');
+  assert.equal((await admin(path, 'PATCH', { ...current, transport: 'xhttp', onexray: xhttp, happ: xhttp })).status, 200);
+  assert.equal((await admin(path)).data.transport, 'xhttp');
+  assert.equal((await state(n)).status, 200);
+});

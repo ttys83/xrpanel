@@ -3,7 +3,7 @@ import { render, vlessUrl } from './config';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
-import { addNode, addUser, deleteRouteSet, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateUser, userLinkRows } from './store';
+import { addNode, addUser, deleteRouteSet, getNodeConfig, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateNodeConfig, updateUser, userLinkRows } from './store';
 
 const securityHeaders = {
   'Cache-Control': 'private, no-store',
@@ -114,6 +114,11 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
     }
     if (user[2] && request.method === 'POST') return reply(await subscriptionToken(env, actor, user[1], true));
     if (!user[2] && request.method === 'PATCH') return reply(await updateUser(env, actor, user[1], await readObject(request)));
+  }
+  const nodeConfig = /^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})\/config$/.exec(path);
+  if (nodeConfig && request.method === 'GET') return reply(await getNodeConfig(env, nodeConfig[1]));
+  if (nodeConfig && request.method === 'PATCH') {
+    return reply(await updateNodeConfig(env, actor, nodeConfig[1], await readObject(request)));
   }
   const node = /^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})(\/key)?$/.exec(path);
   if (node) {

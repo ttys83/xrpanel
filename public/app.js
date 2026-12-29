@@ -25,6 +25,7 @@ const errors = {
   mismatched_flow: 'Значение flow должно совпадать в обоих шаблонах.',
   node_exists: 'Сервер с таким именем уже есть.',
   node_missing: 'Сервер не найден.',
+  node_agent_config_locked: 'Тег inbound и flow должны совпадать с действующими настройками агента. Для их изменения настрой новый сервер.',
   service_unavailable: 'Сервис временно недоступен.',
   invalid_nodes: 'Выбранный набор серверов недоступен.',
   invalid_input: 'Проверь обязательные поля.',
@@ -184,6 +185,7 @@ function render() {
     const rows = state.nodes.map(server => {
       const controls = node('div', undefined, 'row-actions');
       controls.append(
+        button('Изменить конфигурацию', () => nodeConfigDialog(server)),
         button('Переименовать', () => nodeRenameDialog(server)),
         button('Сменить ключ', () => nodeKeyDialog(server)),
       );
@@ -208,6 +210,7 @@ function render() {
     const actionLabels = {
       'node.created': 'Добавлен сервер',
       'node.renamed': 'Переименован сервер',
+      'node.config_updated': 'Изменена конфигурация сервера',
       'node.key_rotated': 'Сменён ключ агента',
       'user.created': 'Создан пользователь',
       'user.updated': 'Изменён пользователь',
@@ -500,28 +503,57 @@ async function linkDialog(user) {
   }
 }
 
-function nodeDialog() {
-  open('Добавить сервер');
-  const label = field('Имя сервера', 'text');
-  const inbound = field('Тег inbound', 'text');
+async function nodeConfigDialog(server) {
+  open('Изменить конфигурацию · ' + server.label);
+  const loading = node('p', 'Загрузка конфигурации…');
+  fields.append(loading);
+  try {
+    const config = await api('nodes/' + server.id + '/config');
+    if (dialog.open && loading.isConnected) nodeDialog(config);
+  } catch (error) {
+    if (dialog.open && loading.isConnected) {
+      loading.remove();
+      inform(formMessage, error.message);
+    }
+  }
+}
+
+function nodeDialog(config) {
+  open(config ? 'Изменить конфигурацию · ' + config.label : 'Добавить сервер');
+  const label = field('Имя сервера', 'text', config?.label ?? '');
+  const inbound = field('Тег inbound', 'text', config?.inbound ?? '');
   const transport = field('Транспорт', 'select');
   transport.add(new Option('RAW / REALITY', 'reality'));
   transport.add(new Option('XHTTP / TLS', 'xhttp'));
-  const one = field('Полный JSON OneXray', 'textarea');
-  const happ = field('Полный JSON Happ', 'textarea');
+  if (config) transport.value = config.transport;
+  const one = field('Полный JSON OneXray', 'textarea', config ? JSON.stringify(config.onexray, null, 2) : '');
+  const happ = field('Полный JSON Happ', 'textarea', config ? JSON.stringify(config.happ, null, 2) : '');
   for (const input of [label, inbound, one, happ]) input.required = true;
+  label.maxLength = 60;
+  inbound.maxLength = 100;
   for (const input of [one, happ]) input.spellcheck = false;
   fields.append(node('p', 'Используй {{UUID}} вместо UUID в единственном выходе VLESS.'));
-  submit('Добавить сервер', async () => {
+  if (config) {
+    inbound.readOnly = true;
+    fields.append(node('p', 'Тег inbound и flow закреплены за агентом (flow: ' + (config.flow || 'пустой') + '). '
+      + 'Шаблоны должны соответствовать конфигурации Xray на VPS. Изменения вступят в силу при обновлении подписки; UUID, ссылки и ключ агента не меняются.', 'route-note'));
+  }
+  submit(config ? 'Сохранить' : 'Добавить сервер', async () => {
     let onexray, happTemplate;
     try {
       onexray = JSON.parse(one.value);
       happTemplate = JSON.parse(happ.value);
     } catch { throw new Error('В одном из шаблонов некорректный JSON.'); }
-    const result = await api('nodes', 'POST', { label: label.value, inbound: inbound.value, transport: transport.value,
-      onexray, happ: happTemplate });
-    await refresh();
-    showKey(result);
+    const payload = { label: label.value, inbound: inbound.value, transport: transport.value, onexray, happ: happTemplate };
+    if (config) {
+      await api('nodes/' + config.id + '/config', 'PATCH', { ...payload, revision: config.revision });
+      dialog.close();
+      await refresh();
+    } else {
+      const result = await api('nodes', 'POST', payload);
+      await refresh();
+      showKey(result);
+    }
   });
 }
 
