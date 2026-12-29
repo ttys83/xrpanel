@@ -1,5 +1,5 @@
 #!/bin/sh
-# The official release embeds the version and Ed25519 public key at the marker below.
+# The official release embeds the version and named ECDSA P-256 public key at the marker below.
 # An unbuilt source copy cannot bootstrap a host.
 set -eu
 umask 077
@@ -89,9 +89,19 @@ main(){
   dwork=$(mktemp -d); trap 'test -z "$dwork" || rm -rf -- "$dwork"' EXIT
   for c in openssl sha256sum base64 od awk;do command -v "$c" >/dev/null || die "Missing program: $c";done
   asset SHA256SUMS && asset SHA256SUMS.sig || die 'Cannot download the official signed manifest. Check DNS/HTTPS, version and release.'
-  [ "$(wc -c < "$dwork/SHA256SUMS")" -le 16384 ] && [ "$(wc -c < "$dwork/SHA256SUMS.sig")" -eq 64 ] || die 'Invalid signed manifest.'
-  printf %s "$rel_pub" | base64 -d > "$dwork/pub.der"
-  openssl pkeyutl -verify -pubin -keyform DER -inkey "$dwork/pub.der" -rawin -in "$dwork/SHA256SUMS" -sigfile "$dwork/SHA256SUMS.sig" >/dev/null 2>&1 || die 'Invalid release signature. Nothing installed.'
+  # P-256 ECDSA signatures are ASN.1 DER, not a fixed raw 64-byte pair.
+  sig_size=$(wc -c < "$dwork/SHA256SUMS.sig")
+  [ "$(wc -c < "$dwork/SHA256SUMS")" -le 16384 ] &&
+    [ "$sig_size" -ge 8 ] && [ "$sig_size" -le 72 ] || die 'Invalid signed manifest.'
+  printf %s "$rel_pub" | base64 -d > "$dwork/pub.der" || die 'Invalid embedded release key.'
+  # Exact SPKI algorithm OID + named prime256v1 OID + uncompressed point.
+  [ "$(wc -c < "$dwork/pub.der")" -eq 91 ] &&
+  [ "$(od -An -v -tx1 -N27 "$dwork/pub.der" | tr -d '[:space:]')" = '3059301306072a8648ce3d020106082a8648ce3d03010703420004' ] ||
+    die 'Embedded signing key must be named ECDSA P-256.'
+  openssl pkey -pubin -inform DER -in "$dwork/pub.der" -pubout > "$dwork/pub.pem" 2>/dev/null ||
+    die 'Invalid embedded release key.'
+  openssl dgst -sha256 -verify "$dwork/pub.pem" -signature "$dwork/SHA256SUMS.sig" "$dwork/SHA256SUMS" >/dev/null 2>&1 ||
+    die 'Invalid release signature. Nothing installed.'
   [ "$(head -n 1 "$dwork/SHA256SUMS")" = "# xrpanel-agent v$rel_version" ] || die 'Signed manifest is for another release.'
   name="xrpanel-agent-linux-$arch"
   for a in "$name" xrpanel-agent.service; do asset "$a" && digest_ok "$a" || die "Checksum verification failed for $a. Nothing installed.";done

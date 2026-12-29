@@ -38,7 +38,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/playwright"
           "$RUNNER_TEMP/playwright/bin/pip" install 'playwright==1.62.0'
           CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)" "$RUNNER_TEMP/playwright/bin/python" tests/onboarding-ui.py
-      - name: Build signed, reproducible assets
+      - name: Build agent assets and sign with ECDSA P-256 / SHA-256
         shell: bash
         env:
           SIGNING_KEY: ${{ secrets.XRPANEL_RELEASE_PRIVATE_KEY }}
@@ -47,7 +47,7 @@ jobs:
           umask 077
           key=$(mktemp)
           trap 'rm -f -- "$key"' EXIT
-          test -n "$SIGNING_KEY" || { echo 'An owner-approved release signer is required.' >&2; exit 1; }
+          test -n "$SIGNING_KEY" || { echo 'An owner-approved named P-256 PEM private key is required.' >&2; exit 1; }
           printf '%s\n' "$SIGNING_KEY" > "$key"
           unset SIGNING_KEY
           scripts/build-agent-release.sh "$RUNNER_TEMP/agent-release" "$key"
