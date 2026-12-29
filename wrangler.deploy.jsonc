@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
+  "triggers": { "crons": ["23 * * * *"] },
   "preview_urls": false,
   "keep_vars": true,
   "observability": { "enabled": false },

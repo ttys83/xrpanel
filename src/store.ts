@@ -1,3 +1,4 @@
+import {checkHealth} from './enrollment-model';
 import { object, templates, uuidPattern } from './config';
 import { happNativeProfile, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, readRules, type RoutingRules } from './routing';
@@ -48,7 +49,7 @@ function event(env: Env, actor: string, action: string, target: string, conditio
 
 export async function overview(env: Env) {
   const [nodes, users, assignments, audit, routeSets] = await env.DB.batch([
-    env.DB.prepare('SELECT id,label,inbound,transport,last_seen FROM nodes ORDER BY label'),
+    env.DB.prepare('SELECT n.id,n.label,n.inbound,n.transport,n.last_seen,h.api_ok,h.checked_at,h.issue,h.agent_version,h.xray_version,h.client_checked_at FROM nodes n LEFT JOIN node_health h ON h.node_id=n.id ORDER BY n.label'),
     env.DB.prepare('SELECT id,name,enabled,expires_at,version,route_set_id FROM users ORDER BY name,id'),
     env.DB.prepare('SELECT user_id,node_id,selected,desired_version,reported_version,reported FROM assignments'),
     env.DB.prepare('SELECT at,actor,action,target FROM audit ORDER BY id DESC LIMIT 50'),
@@ -213,9 +214,10 @@ export async function updateNodeConfig(env: Env, actor: string, id: string, inpu
     + 'AND NOT EXISTS (SELECT 1 FROM nodes other WHERE other.label=? AND other.id<>?)'
     + (incompatible ? ' AND ' + routeGuard : '');
   const params = [id, current.label, current.inbound, current.transport, current.flow, current.onexray, current.happ, label, id];
-  const [, result] = await env.DB.batch([
+  const [, , result] = await env.DB.batch([
     statement(env, 'INSERT INTO audit (at,actor,action,target) SELECT ?,?,?,? FROM nodes WHERE ' + condition,
       Date.now(), actor, 'node.config_updated', label, ...params),
+    statement(env,'UPDATE node_health SET client_checked_at=NULL WHERE node_id=? AND ?=1 AND EXISTS(SELECT 1 FROM nodes WHERE '+condition+')',id,one!==current.onexray||happ!==current.happ?1:0,...params),
     statement(env, 'UPDATE nodes SET label=?,transport=?,onexray=?,happ=? WHERE ' + condition,
       label, input.transport, one, happ, ...params),
   ]);
@@ -409,6 +411,7 @@ export async function snapshot(env: Env, node: Awaited<ReturnType<typeof nodeIde
 export async function report(env: Env, node: Awaited<ReturnType<typeof nodeIdentity>>, input: Record<string, unknown>) {
   if (!Array.isArray(input.entries) || input.entries.length > 25) throw new HttpError(400, 'invalid_report');
   const now = Date.now();
+  const health=input.health===undefined?null:checkHealth(input.health,node.inbound);
   const statements = input.entries.map(value => {
     if (!value || typeof value !== 'object' || !uuidPattern.test(String(value.user_id))
       || !Number.isSafeInteger(value.version) || value.version < 1
@@ -423,7 +426,9 @@ export async function report(env: Env, node: Awaited<ReturnType<typeof nodeIdent
   const result = await env.DB.batch([
     statement(env, 'UPDATE nodes SET last_seen=? WHERE id=? AND key_hash=?', now, node.id, node.keyHash),
     ...statements,
+    statement(env,"UPDATE node_enrollments SET status='connected',connected_at=?,revision=revision+1 WHERE node_id=? AND status='approved' AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND key_hash=?)",now,node.id,node.id,node.keyHash),
+    ...(health?[statement(env,"INSERT INTO node_health(node_id,api_ok,checked_at,issue,agent_version,xray_version) SELECT id,?,?,?,?,? FROM nodes WHERE id=? AND key_hash=? ON CONFLICT(node_id) DO UPDATE SET api_ok=excluded.api_ok,checked_at=excluded.checked_at,issue=excluded.issue,agent_version=excluded.agent_version,xray_version=excluded.xray_version",health.api_ok?1:0,now,health.issue,health.agent_version,health.xray_version,node.id,node.keyHash)]:[]),
   ]);
   if (!result[0].meta.changes) throw new HttpError(401, 'agent_unauthorized');
-  return { applied: result.slice(1).map(row => Boolean(row.meta.changes)) };
+  return { applied: result.slice(1,1+statements.length).map(row => Boolean(row.meta.changes)) };
 }

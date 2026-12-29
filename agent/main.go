@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -71,18 +70,8 @@ type xray struct {
 }
 
 func (x xray) call(ctx context.Context, action string, input []byte, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
 	flags := append([]string{"api", action, "-s=" + x.address, "-t=4"}, args...)
-	cmd := exec.CommandContext(ctx, x.binary, flags...)
-	if input != nil {
-		cmd.Stdin = bytes.NewReader(input)
-	}
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, errors.New("Xray API call failed")
-	}
-	return output, nil
+	return commandOutput(ctx, x.binary, flags, input, maxStateBytes, nil)
 }
 
 func (x xray) users(ctx context.Context) (map[string]account, error) {
@@ -96,7 +85,7 @@ func (x xray) users(ctx context.Context) (map[string]account, error) {
 			Account account `json:"account"`
 		} `json:"users"`
 	}
-	if len(output) > maxStateBytes || json.Unmarshal(output, &response) != nil {
+	if !goodUserShape(output) || len(output) > maxStateBytes || json.Unmarshal(output, &response) != nil {
 		return nil, errors.New("invalid Xray API response")
 	}
 	users := make(map[string]account, len(response.Users))
@@ -130,6 +119,11 @@ func (x xray) reconcile(ctx context.Context, desired state) []result {
 	if len(desired.Entries) == 0 {
 		return nil
 	}
+	reports, _ := x.reconcileHealth(ctx, desired)
+	return reports
+}
+func (x xray) reconcileHealth(ctx context.Context, desired state) ([]result, health) {
+	h := health{Inbound: x.inbound, AgentVersion: version}
 	before, err := x.users(ctx)
 	changed := false
 	if err == nil {
@@ -170,7 +164,11 @@ func (x xray) reconcile(ctx context.Context, desired state) []result {
 			reports = append(reports, result{UserID: item.UserID, Version: item.Version, Status: status})
 		}
 	}
-	return reports
+	h.APIOK = err == nil
+	if err != nil {
+		h.Issue = "probe_failed"
+	}
+	return reports, h
 }
 
 type agent struct {
@@ -274,7 +272,8 @@ func (a *agent) refresh(ctx context.Context) error {
 	return nil
 }
 
-func store(path string, value state) error {
+func store(path string, value state) error { return storeJSON(path, value) }
+func storeJSON(path string, value any) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".state-*")
 	if err != nil {
 		return err
@@ -302,7 +301,7 @@ func store(path string, value state) error {
 	return dir.Sync()
 }
 
-func (a *agent) sendReports(ctx context.Context, reports []result) error {
+func (a *agent) sendReports(ctx context.Context, reports []result, probe health) error {
 	for {
 		size := min(len(reports), 25)
 		chunk := reports[:size]
@@ -314,7 +313,8 @@ func (a *agent) sendReports(ctx context.Context, reports []result) error {
 		}
 		err := a.request(ctx, http.MethodPost, "report", struct {
 			Entries []result `json:"entries"`
-		}{chunk}, &response)
+			Health  health   `json:"health"`
+		}{chunk, probe}, &response)
 		if err != nil {
 			return err
 		}
@@ -373,6 +373,8 @@ func (a *agent) run(ctx context.Context) error {
 	} else if !os.IsNotExist(err) {
 		return errors.New("state unavailable")
 	}
+	coreVersion := xrayVersion(ctx, a.xray.binary)
+	receipt := serviceProbeReceipt{invocation: os.Getenv("INVOCATION_ID"), path: filepath.Join(filepath.Dir(a.file), "service-receipt.json")}
 	for ctx.Err() == nil {
 		// Process elapsed deadlines before a network request can delay removal.
 		if a.desired != nil {
@@ -384,16 +386,23 @@ func (a *agent) run(ctx context.Context) error {
 			}
 			_ = a.xray.reconcile(ctx, expired)
 		}
+		ackAndHealthy := false
 		if err := a.refresh(ctx); err != nil {
 			log.Print("sync: ", err)
 			if a.desired != nil {
 				_ = a.xray.reconcile(ctx, *a.desired)
 			}
 		} else {
-			results := a.xray.reconcile(ctx, *a.desired)
-			if err := a.sendReports(ctx, results); err != nil {
+			results, probe := a.xray.reconcileHealth(ctx, *a.desired)
+			probe.XrayVersion = coreVersion
+			if err := a.sendReports(ctx, results, probe); err != nil {
 				log.Print("report: ", err)
+			} else {
+				ackAndHealthy = probe.APIOK
 			}
+		}
+		if err := receipt.observe(ackAndHealthy, time.Now()); err != nil {
+			log.Print("не удалось обновить локальное подтверждение службы")
 		}
 		timer := time.NewTimer(a.waitDuration())
 		select {
@@ -413,6 +422,15 @@ func agentSetting(name string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if e := setupCommand(ctx, os.Args[1:]); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	base, err := url.Parse(agentSetting("PANEL"))
 	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" ||
 		(base.Path != "" && base.Path != "/") || base.Hostname() == "" {

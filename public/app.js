@@ -1,3 +1,5 @@
+import {wizardController, statusLabel, importBox} from './wizard.js';
+import {clientProfile} from './client-model.js';
 const $ = selector => document.querySelector(selector);
 const dialog = $('#dialog');
 const form = $('#form');
@@ -14,12 +16,18 @@ let routeCatalog;
 const date = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 const pages = {
   users: ['Пользователи', 'Доступ к узлам Xray и ссылки для клиентов.', 'Добавить пользователя'],
-  nodes: ['Серверы', 'Узлы Xray, транспорты и состояние агентов.', 'Добавить сервер'],
+  nodes: ['Серверы', 'Узлы Xray, транспорты и состояние агентов.', 'Подключить VPS'],
   routes: ['Маршруты', 'Выбранные адреса идут напрямую, остальной трафик — через VPS.', 'Добавить набор'],
   audit: ['Журнал', 'Последние изменения пользователей, ссылок и серверов.', ''],
 };
 const errors = {
   stale_version: 'Запись уже изменилась. Закрой форму и открой её снова.',
+  invalid_enrollment: 'Проверь поля подключения. Секреты и неподдерживаемые параметры не принимаются.',
+  enrollment_not_ready: 'Данные изменились или проверка устарела. Дождись агента и перепроверь параметры.',
+  enrollment_closed: 'Заявка уже завершена или истекла. Создай новое приглашение.',
+  enrollment_missing: 'Заявка не найдена или удалена по сроку хранения.',
+  local_mismatch: 'Выбранный inbound не соответствует транспорту, ключу, SNI или flow профиля.',
+  profile_mismatch: 'Клиентские JSON должны описывать одно и то же подключение.',
   invalid_template: 'Проверь JSON-шаблоны и маркер {{UUID}}. Нужен один клиентский выход VLESS.',
   invalid_transport: 'Параметры JSON не соответствуют выбранному транспорту.',
   mismatched_flow: 'Значение flow должно совпадать в обоих шаблонах.',
@@ -166,6 +174,10 @@ function render() {
   summary.replaceChildren();
   list.replaceChildren();
   if (!state) return;
+  const wizardShown=page==='nodes' && wiz.active();
+  document.body.classList.toggle('wizard-open',wizardShown);$('#create').hidden=wizardShown||!create;$('#metrics').hidden=list.hidden=wizardShown;$('.page-header').hidden=wizardShown;
+  void wiz.sync();
+  if(wizardShown)return;
   if (page === 'users') {
     summary.append(metric('Пользователи', state.users.length), metric('Активные', state.users.filter(active).length),
       metric('Узлы', state.nodes.length));
@@ -182,17 +194,33 @@ function render() {
     toolbar.append(input);
     list.append(toolbar, userTable());
   } else if (page === 'nodes') {
-    const rows = state.nodes.map(server => {
-      const controls = node('div', undefined, 'row-actions');
-      controls.append(
-        button('Изменить конфигурацию', () => nodeConfigDialog(server)),
-        button('Переименовать', () => nodeRenameDialog(server)),
-        button('Сменить ключ', () => nodeKeyDialog(server)),
-      );
-      return [server.label, server.inbound, server.transport === 'reality' ? 'RAW / REALITY' : 'XHTTP / TLS',
-        time(server.last_seen), controls];
-    });
-    list.append(table(['Сервер', 'Inbound', 'Транспорт', 'Последний контакт', 'Действия'], rows, 'Добавь первый узел Xray.'));
+    const pending=state.enrollments??[];
+    if(pending.length){
+      const section=node('section',undefined,'pending-section');section.append(node('h2','Подключения в процессе'));
+      for(const e of pending){const line=node('div',undefined,'pending-row'), desc=node('div');
+        desc.append(node('strong',e.label||'Новый VPS'),node('small',statusLabel(e.status)+' · '+time(e.expires_at)));line.append(desc,button('Открыть заявку',()=>wiz.open(e.id)));section.append(line);}
+      list.append(section);
+    }
+    const bar=node('div',undefined,'server-toolbar');bar.append(node('h2','Серверы'),button('Расширенный режим',()=>nodeDialog()));list.append(bar);
+    if(!state.nodes.length){list.append(node('p','Здесь появятся подключённые серверы. Для первого VPS используй кнопку «Подключить VPS».','empty'));return;}
+    const focusID=/^#server\/([a-f0-9-]{36})$/.exec(location.hash)?.[1];
+    for(const server of state.nodes){
+     const card=node('article',undefined,'server-card');card.id='node-'+server.id;
+     if(focusID===server.id)card.classList.add('selected');
+     const head=node('header',undefined,'server-card-head'),title=node('div');title.append(node('h3',server.label),node('p',server.inbound+' · '+(server.transport==='reality'?'RAW / REALITY':'XHTTP / TLS'),'hint'));
+     const online=server.last_seen && Date.now()-server.last_seen<120000;
+     head.append(title,node('span',online?'Агент в сети':server.last_seen?'Агент не в сети':'Ожидает агента','badge '+(online?'ready':'pending')));
+     const health=node('div',undefined,'health-grid');
+     for(const [name,value] of [['Последний контакт',time(server.last_seen)],['Локальный Xray',server.checked_at&&Date.now()-server.checked_at>120000?'Проверка устарела':server.api_ok===1?'API и inbound проверены':server.api_ok===0?'Ошибка локальной проверки':'Нет данных от агента'],['Доступ из клиента',server.client_checked_at?'Отмечен оператором · '+time(server.client_checked_at):'Не проверен оператором']]){
+      const cell=node('div');cell.append(node('small',name),node('strong',value));health.append(cell);
+     }
+     const controls=node('div',undefined,'row-actions');controls.append(button('Изменить конфигурацию',()=>nodeConfigDialog(server)),button('Назначить пользователя',()=>assignNode(server.id)));
+     const more=node('details',undefined,'server-more');more.append(node('summary','Другие действия'));const extra=node('div',undefined,'row-actions');
+     extra.append(button('Переименовать',()=>nodeRenameDialog(server)),button('Сменить ключ',()=>nodeKeyDialog(server)),button(server.client_checked_at?'Снять отметку проверки':'Отметить проверку из клиента',()=>{
+      open('Проверка из клиента · '+server.label);fields.append(node('p',server.client_checked_at?'Отметка будет снята.':'Сначала подключись тестовым пользователем с внешнего устройства. Эта отметка фиксирует твою проверку, а не отчёт агента.'));submit(server.client_checked_at?'Снять отметку':'Подтвердить свою проверку',async()=>{await api('nodes/'+server.id+'/client-check','POST',{checked:!server.client_checked_at});dialog.close();await refresh();});}));
+     more.append(extra);card.append(head,health,controls,more);list.append(card);
+    }
+    if(focusID && lastScroll!==focusID){lastScroll=focusID;requestAnimationFrame(()=>document.getElementById('node-'+focusID)?.scrollIntoView({block:'center'}));}
   } else if (page === 'routes') {
     const rows = state.routeSets.map(set => {
       const controls = node('div', undefined, 'row-actions');
@@ -208,6 +236,7 @@ function render() {
     list.append(table(['Набор', 'Записей', 'Пользователей', 'Действия'], rows, 'Наборов маршрутов пока нет.'));
   } else {
     const actionLabels = {
+      'enrollment.issued':'Создано приглашение','enrollment.cancelled':'Приглашение отменено','enrollment.approved':'Подключение подтверждено','node.client_checked':'Доступ проверен оператором','node.client_unchecked':'Снята отметка проверки',
       'node.created': 'Добавлен сервер',
       'node.renamed': 'Переименован сервер',
       'node.config_updated': 'Изменена конфигурация сервера',
@@ -271,7 +300,7 @@ function expiryInput(ms) {
   return new Date(ms - datetime.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function userDialog(user) {
+function userDialog(user, preselected) {
   open(user ? 'Изменить пользователя' : 'Добавить пользователя');
   const name = field('Имя', 'text', user?.name);
   name.required = true;
@@ -286,6 +315,7 @@ function userDialog(user) {
   const box = node('fieldset');
   box.append(node('legend', 'Серверы'));
   const selected = new Set(state.assignments.filter(item => item.user_id === user?.id && item.selected).map(item => item.node_id));
+  if(preselected)selected.add(preselected);
   const choices = state.nodes.map(server => {
     const label = node('label');
     const input = node('input');
@@ -528,6 +558,7 @@ function nodeDialog(config) {
   if (config) transport.value = config.transport;
   const one = field('Полный JSON OneXray', 'textarea', config ? JSON.stringify(config.onexray, null, 2) : '');
   const happ = field('Полный JSON Happ', 'textarea', config ? JSON.stringify(config.happ, null, 2) : '');
+  if(!config)importBox(fields,({client,label:proposed})=>{const p=clientProfile(client);transport.value=client.transport;if(!label.value)label.value=proposed;one.value=JSON.stringify(p.onexray,null,2);happ.value=JSON.stringify(p.happ,null,2);});
   for (const input of [label, inbound, one, happ]) input.required = true;
   label.maxLength = 60;
   inbound.maxLength = 100;
@@ -590,9 +621,18 @@ function nodeKeyDialog(server) {
 }
 
 for (const nav of document.querySelectorAll('.nav')) {
-  nav.addEventListener('click', () => { page = nav.dataset.page; render(); });
+  nav.addEventListener('click', () => { location.hash=nav.dataset.page==='nodes'?'servers':nav.dataset.page;page=nav.dataset.page;render(); });
 }
-const createActions = { users: userDialog, nodes: nodeDialog, routes: routeSetDialog };
+function assignNode(id){
+ const server=state.nodes.find(n=>n.id===id);open('Назначить пользователя');fields.append(node('p','Выбери пользователя для сервера '+(server?.label??'')+'. Подписка появится после подтверждения назначения агентом.','hint'));
+ const select=field('Пользователь','select');select.add(new Option('Новый пользователь',''));for(const u of state.users)select.add(new Option(u.name,u.id));
+ submit('Продолжить',async()=>userDialog(state.users.find(u=>u.id===select.value),id));
+}
+let lastScroll;
+const wiz=wizardController({root:$('#onboard'),api,getState:()=>state,showList:show=>{list.hidden=!show;},assign:async id=>{await refresh(true);assignNode(id);},manual:()=>nodeDialog(),changed:()=>refresh(true)});
+function routePage(){const h=location.hash;page=/^#(?:connect-vps|servers|server\/)/.test(h)?'nodes':h==='#routes'?'routes':h==='#audit'?'audit':'users';render();}
+window.addEventListener('hashchange',routePage);
+const createActions = { users: userDialog, nodes: ()=>wiz.start(), routes: routeSetDialog };
 $('#create').addEventListener('click', () => createActions[page]?.());
 $('.close').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => {
@@ -601,7 +641,7 @@ dialog.addEventListener('close', () => {
   form.onsubmit = null;
   render();
 });
-render();
+routePage();
 inform(message, 'Загрузка…');
 await refresh();
 setInterval(() => { if (!document.hidden) void refresh(true); }, 10000);

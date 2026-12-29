@@ -1,0 +1,60 @@
+name: Signed agent release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: agent-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Require an approved main revision and matching semver
+        shell: bash
+        run: |
+          set -eu
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Verify the actual Worker, Xray, agent and installer with isolated fixtures
+        run: |
+          npm ci
+          scripts/acceptance.sh
+      - name: Exercise desktop and mobile layouts with real Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/playwright"
+          "$RUNNER_TEMP/playwright/bin/pip" install 'playwright==1.62.0'
+          CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)" "$RUNNER_TEMP/playwright/bin/python" tests/onboarding-ui.py
+      - name: Build signed, reproducible assets
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.XRPANEL_RELEASE_PRIVATE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          test -n "$SIGNING_KEY" || { echo 'An owner-approved release signer is required.' >&2; exit 1; }
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          scripts/build-agent-release.sh "$RUNNER_TEMP/agent-release" "$key"
+      - name: Publish immutable, versioned artifacts (never replace an existing release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/agent-release"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "xrpanel $GITHUB_REF_NAME" --generate-notes INSTALL-ru.md SHA256SUMS SHA256SUMS.sig install-agent.sh signer-public.pem xrpanel-agent-linux-amd64 xrpanel-agent-linux-arm64 xrpanel-agent.service

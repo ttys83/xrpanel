@@ -1,3 +1,4 @@
+import { listEnrollments, releaseInfo, createEnrollment, adminEnrollment, patchEnrollment, approveEnrollment, cancelEnrollment, enrollPublic, throttle, cleanup, checkClient } from './enrollment';
 import { version } from '../package.json';
 import { render, vlessUrl } from './config';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
@@ -18,6 +19,12 @@ function reply(payload: unknown, status = 200, headers?: Record<string, string>)
 }
 
 async function publicRoutes(request: Request, url: URL, env: Env) {
+  const en = /^\/api\/v1\/enroll\/(claim|status)$/.exec(url.pathname);
+  if(en && request.method==='POST') {
+    if(url.search) throw new HttpError(400,'invalid_enrollment');
+    await throttle(env,request,en[1]);
+    return reply(await enrollPublic(env,en[1],request,await readObject(request)));
+  }
   const match = /^\/sub\/([A-Za-z0-9_-]{43})$/.exec(url.pathname);
   if (request.method === 'GET' && match) {
     const formats = url.searchParams.getAll('format');
@@ -78,8 +85,22 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
   const path = url.pathname;
   if (path === '/api/v1/admin/state' && request.method === 'GET') {
     const publicOrigin = localMode(url, env) ? url.origin : 'https://' + env.PUBLIC_HOST;
-    return reply({ ...await overview(env), publicOrigin });
+    return reply({ ...await overview(env), publicOrigin, enrollments:await listEnrollments(env), agentRelease:releaseInfo(env,url) });
   }
+  if(path==='/api/v1/admin/enrollments' && request.method==='POST') return reply(await createEnrollment(env,actor,await readObject(request)),201);
+  if(path==='/api/v1/admin/enrollments' && request.method==='GET') return reply({enrollments:await listEnrollments(env)});
+  const enroll=/^\/api\/v1\/admin\/enrollments\/([a-f0-9-]{36})(?:\/(approve|cancel))?$/.exec(path);
+  if(enroll){
+    if(!enroll[2] && request.method==='GET')return reply(await adminEnrollment(env,enroll[1]));
+    if(!enroll[2] && request.method==='PATCH')return reply(await patchEnrollment(env,enroll[1],await readObject(request)));
+    if(enroll[2]==='approve' && request.method==='POST')return reply(await approveEnrollment(env,actor,enroll[1],await readObject(request)));
+    if(enroll[2]==='cancel' && request.method==='POST'){
+      if(Object.keys(await readObject(request)).length)throw new HttpError(400,'invalid_enrollment');
+      return reply(await cancelEnrollment(env,actor,enroll[1]));
+    }
+  }
+  const test=/^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})\/client-check$/.exec(path);
+  if(test && request.method==='POST')return reply(await checkClient(env,test[1],actor,await readObject(request)));
   if (path === '/api/v1/admin/nodes' && request.method === 'POST') {
     return reply(await addNode(env, actor, await readObject(request)), 201);
   }
@@ -127,7 +148,7 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
       return reply(await renameNode(env, actor, node[1], await readObject(request)));
     }
   }
-  if (request.method === 'GET' && ['/', '/app.js', '/style.css'].includes(path)) {
+  if (request.method === 'GET' && ['/', '/app.js', '/style.css','/wizard.js','/client-model.js','/vless-import.js'].includes(path)) {
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
@@ -145,13 +166,14 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
 }
 
 export default {
+  async scheduled(_event, env) { await cleanup(env); },
   async fetch(request, env) {
     const url = new URL(request.url);
     const local = localMode(url, env);
     try {
       if (url.pathname === '/healthz' && request.method === 'GET'
         && (local || url.hostname === env.ADMIN_HOST || url.hostname === env.PUBLIC_HOST)) return reply({ ok: true });
-      const publicPath = url.pathname.startsWith('/sub/') || url.pathname.startsWith('/api/v1/agent/');
+      const publicPath = url.pathname.startsWith('/sub/') || url.pathname.startsWith('/api/v1/agent/') || url.pathname.startsWith('/api/v1/enroll/');
       if (url.hostname === env.PUBLIC_HOST || (local && publicPath)) return await publicRoutes(request, url, env);
       if (url.hostname === env.ADMIN_HOST || local) return await adminRoutes(request, url, env);
       throw new HttpError(404, 'not_found');

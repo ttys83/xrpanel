@@ -1,13 +1,16 @@
 {
   "name": "xrpanel",
-  "version": "1.1.7",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --ip 127.0.0.1",
     "db:local": "wrangler d1 migrations apply DB --local",
-    "check": "tsc --noEmit && node --check public/app.js",
-    "test": "node --test tests/worker.test.mjs"
+    "check": "tsc --noEmit && node --check public/app.js && node --check public/wizard.js",
+    "test": "node --test tests/*.test.mjs",
+    "test:ui": "python3 tests/onboarding-ui.py",
+    "test:installer": "sh tests/installer.test.sh",
+    "test:systemd": "node tests/systemd-acceptance.mjs"
   },
   "dependencies": {
     "jose": "^6.2.3"

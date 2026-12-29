@@ -58,6 +58,8 @@ before(async () => {
     .bind(manualId, 'Пользователь до миграции', 'fixture-hash', 'fixture-cipher').run();
   const routingMigration = await readFile('migrations/0002_route_sets.sql', 'utf8');
   await db.batch(routingMigration.split(';').map(part => part.trim()).filter(Boolean).map(part => db.prepare(part)));
+  const onboarding=await readFile('migrations/0003_onboarding.sql','utf8');
+  await db.batch(onboarding.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
 });
 after(async () => mf?.dispose());
 
