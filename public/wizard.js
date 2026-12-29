@@ -57,7 +57,9 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   }
   const label=field(b,'Имя сервера (необязательно)','text').i;label.placeholder='Например, Амстердам';label.maxLength=60;
   const imp=$('div');imp.hidden=true;b.append(imp);const importedNote=$('p','','hint');importBox(imp,p=>{imported=p;if(!label.value)label.value=p.label;importedNote.textContent='Разобрана ссылка: '+p.client.address+':'+p.client.port;},true);imp.append(importedNote);
-  if(!release().ready)msgBanner(b,'Автоустановка пока недоступна','Для этой версии не задан проверенный SHA-256 официального установщика. Можно использовать расширенный режим с проверенным вручную агентом.','warning');
+  const rel=release();
+  if(rel.ready)b.append($('p','Версия агента '+rel.version+' ('+rel.tag+'). Она не зависит от версии панели.','hint'));
+  else msgBanner(b,'Автоустановка пока недоступна',rel.version?'Для агента '+rel.version+' не настроена доверенная пара версии и SHA-256 официального установщика. Можно использовать расширенный режим.':'Не настроены параметры выпуска агента. Можно использовать расширенный режим.','warning');
   const foot=footer(b);const create=btn('Создать приглашение',async()=>{if(busy)return;if(mode==='vless'&&!imported){errMsg('Сначала примени рабочую VLESS-ссылку.');return;}
    busy=true;create.disabled=true;const g=generation;
    try{let x=await api('enrollments','POST',{label:label.value.trim(),mode});if(g!==generation)return;
@@ -75,7 +77,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   const b=header(2,'Ожидаем VPS','Открой терминал нужного сервера. Установщик не меняет конфигурацию Xray или Nginx.');
   const panel=$('div',undefined,'install-panel');panel.append($('h3','1. Выполни проверенную команду'));b.append(panel);
   const rel=release();if(rel.ready){const cmd=$('code',rel.command);const pre=$('pre',undefined,'command');pre.append(cmd);panel.append(pre);
-   const cc=btn('Скопировать команду',()=>copy(rel.command,cc).catch(()=>errMsg('Скопируй команду из блока вручную.')));panel.append(cc,$('p','Версия '+rel.version+' зафиксирована. SHA-256 проверяется до запуска.','hint'));}
+   const cc=btn('Скопировать команду',()=>copy(rel.command,cc).catch(()=>errMsg('Скопируй команду из блока вручную.')));panel.append(cc,$('p','Агент '+rel.version+' · выпуск '+rel.tag+'. SHA-256 проверяется до запуска.','hint'));}
   else msgBanner(panel,'Нет доверенного установщика','Попроси администратора опубликовать подписанный релиз и настроить его отпечаток.','warning');
   const code=$('div',undefined,'install-panel');code.append($('h3','2. Введи одноразовый код'),$('p','Терминал запросит код отдельно. Символы при вводе скрыты.','hint'));b.append(code);
   if(secret&&secretID===view.id){const v=field(code,'Одноразовый код','password',secret).i;v.readOnly=true;

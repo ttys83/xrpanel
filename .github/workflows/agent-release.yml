@@ -1,7 +1,7 @@
 name: Signed agent release
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['agent-v*.*.*']
 permissions:
   contents: read
 jobs:
@@ -22,12 +22,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Require an approved main revision and matching semver
+      - name: Require an approved main revision and the exact independent agent tag
         shell: bash
         run: |
           set -eu
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          node scripts/agent-release-meta.mjs --require-tag "$GITHUB_REF_NAME"
           git merge-base --is-ancestor HEAD origin/main
       - name: Verify the actual Worker, Xray, agent and installer with isolated fixtures
         run: |
@@ -57,4 +56,4 @@ jobs:
         run: |
           set -eu
           cd "$RUNNER_TEMP/agent-release"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "xrpanel $GITHUB_REF_NAME" --generate-notes INSTALL-ru.md SHA256SUMS SHA256SUMS.sig install-agent.sh signer-public.pem xrpanel-agent-linux-amd64 xrpanel-agent-linux-arm64 xrpanel-agent.service
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "xrpanel agent $GITHUB_REF_NAME" --generate-notes INSTALL-ru.md SHA256SUMS SHA256SUMS.sig install-agent.sh signer-public.pem xrpanel-agent-linux-amd64 xrpanel-agent-linux-arm64 xrpanel-agent.service

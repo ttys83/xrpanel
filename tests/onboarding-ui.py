@@ -3,6 +3,8 @@ import base64, hashlib, json, os, re, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 destination=Path(sys.argv[1]) if len(sys.argv)>1 else None
+panel_version=json.loads(Path('package.json').read_text())['version']
+agent_release=json.loads(Path('agent/release.json').read_text())
 def sha(s): return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).decode().rstrip('=')
 def code(): return secrets.token_urlsafe(32)
 with tempfile.TemporaryDirectory() as td:
@@ -18,13 +20,16 @@ with tempfile.TemporaryDirectory() as td:
     ctx=browser.new_context(viewport={'width':width,'height':920},http_credentials=login,permissions=['clipboard-read','clipboard-write'])
     page=ctx.new_page();ex=[];wires=[];page.on('pageerror',lambda e:ex.append(str(e)))
     page.on('request',lambda r:wires.append((r.url,r.post_data or '')));page.set_default_timeout(6500)
-    page.goto(origin+'/');page.get_by_role('button',name='Серверы',exact=True).click()
+    page.goto(origin+'/');expect(page.locator('.brand-version')).to_have_text('v.'+panel_version)
+    page.get_by_role('button',name='Серверы',exact=True).click()
     page.get_by_role('button',name='Подключить VPS',exact=True).click()
     expect(page.get_by_role('heading',name='Новое подключение')).to_be_visible()
+    expect(page.get_by_text('Версия агента '+agent_release['version']+' ('+agent_release['tag']+')',exact=False)).to_be_visible()
     page.get_by_role('button',name='Создать приглашение').click()
     expect(page.get_by_role('heading',name='Ожидаем VPS')).to_be_visible()
     page.get_by_role('button',name='Скопировать команду').click()
-    command=page.evaluate('navigator.clipboard.readText()');assert 'sha256sum -c' in command
+    command=page.evaluate('navigator.clipboard.readText()');assert 'sha256sum -c' in command and '/releases/download/'+agent_release['tag']+'/install-agent.sh' in command
+    expect(page.get_by_text('Агент '+agent_release['version']+' · выпуск '+agent_release['tag'],exact=False)).to_be_visible()
     page.get_by_role('button',name='Скопировать код').click();invite=page.evaluate('navigator.clipboard.readText()');assert len(invite)==43 and invite not in command
     page.reload();expect(page.get_by_role('heading',name='Ожидаем VPS')).to_be_visible();assert not page.get_by_role('button',name='Скопировать код').count()
     anchor=page.url.split('/')[-1];key,attempt=code(),code()

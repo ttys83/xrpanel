@@ -1,4 +1,5 @@
-import { version } from '../package.json';
+import agentReleaseMetadata from '../agent/release.json';
+import { validateAgentRelease } from '../agent/release-meta.js';
 import { type Client, inspectDraft } from '../public/client-model.js';
 import { type Env, HttpError, secret, hash, localMode } from './security';
 import { bad, record, safeString, descriptor, defaults, draftClient, profiles, fields, sources, type Descriptor } from './enrollment-model';
@@ -39,16 +40,20 @@ function state(r:Row,now=Date.now()){
    ...(p.one?{onexray:JSON.parse(p.one),happ:JSON.parse(p.happ!)}:{})},p};
 }
 export function releaseInfo(env:Env,url:URL){
- const pin=env.AGENT_INSTALLER_SHA256; if(env.AGENT_RELEASE_VERSION!==version||typeof pin!=='string'||!/^[a-f0-9]{64}$/.test(pin))return {ready:false,version};
+ const release=validateAgentRelease(agentReleaseMetadata);
+ if(!release)return {ready:false,version:'',tag:''};
+ const {version,tag}=release;
+ const unavailable={ready:false,version,tag};
+ const pin=env.AGENT_INSTALLER_SHA256; if(env.AGENT_RELEASE_VERSION!==version||typeof pin!=='string'||pin.length!==64||!/^[a-f0-9]{64}$/.test(pin))return unavailable;
  const origin=localMode(url,env)?url.origin:'https://'+env.PUBLIC_HOST;
- if(!/^https?:\/\/(?:[a-z0-9.-]+|\[::1\])(?::\d+)?$/i.test(origin))return {ready:false,version};
- const asset='https://github.com/ttys83/xrpanel/releases/download/v'+version+'/install-agent.sh';
+ if(origin.trim()!==origin||!/^https?:\/\/(?:[a-z0-9.-]+|\[::1\])(?::\d+)?$/i.test(origin))return unavailable;
+ const asset='https://github.com/ttys83/xrpanel/releases/download/'+tag+'/install-agent.sh';
  // The same root-owned temporary copy is verified and executed; sudo never reopens a user-writable file.
  const fixed='set -eu; umask 077; d=$(mktemp -d /var/tmp/xrpanel-bootstrap.XXXXXXXX); trap \'rm -rf -- "$d"\' EXIT; curl --proto "=https" --proto-redir "=https" -fsSL '+asset+' -o "$d/install-agent.sh"; (cd "$d" && printf "%s  install-agent.sh\\n" '+pin+' | sha256sum -c -); sh "$d/install-agent.sh" "$@"';
  const quoted="'"+fixed.replaceAll("'","'\\''")+"'";
  const command='xrpanel_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -- "$@"; fi; }; xrpanel_root sh -c '+quoted+' xrpanel-bootstrap --panel '+origin;
 
- return {ready:true,version,command};
+ return {ready:true,version,tag,command};
 }
 export async function listEnrollments(env:Env) {
  const all=await sql(env,select+"WHERE n.status NOT IN ('connected','cancelled') AND (i.expires_at>? OR n.status='approved') ORDER BY i.issued_at DESC LIMIT 100",Date.now()-86400_000).all<Row>();

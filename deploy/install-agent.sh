@@ -1,11 +1,11 @@
 #!/bin/sh
-# The official release embeds the version and named ECDSA P-256 public key at the marker below.
+# The official release embeds the independent version, exact release tag and named ECDSA P-256 public key at the marker below.
 # An unbuilt source copy cannot bootstrap a host.
 set -eu
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-unset rel_version rel_pub base dwork
+unset rel_version rel_tag rel_pub base dwork
 # XR_SIGNED_RELEASE_CONSTANTS
 base=''
 dwork=''
@@ -69,14 +69,21 @@ apply_release(){
 }
 asset(){
   if [ -n "$bundle" ];then [ -f "$bundle/$1" ] && cp -- "$bundle/$1" "$dwork/$1"
-  else curl --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 120 --max-filesize 67108864 -fsSL "https://github.com/ttys83/xrpanel/releases/download/v$rel_version/$1" -o "$dwork/$1";fi
+  else curl --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 120 --max-filesize 67108864 -fsSL "https://github.com/ttys83/xrpanel/releases/download/$rel_tag/$1" -o "$dwork/$1";fi
 }
 digest_ok(){
   want=$(LC_ALL=C awk -v file="$1" 'NF==2 && $2==file && length($1)==64 && $1 !~ /[^0-9a-f]/ {n++;h=$1} END{if(n==1)print h;else exit 1}' "$dwork/SHA256SUMS") || return 1
   actual=$(sha256sum "$dwork/$1") || return 1;[ "$want" = "${actual%% *}" ]
 }
 main(){
-  [ -n "${rel_version:-}" ] && [ -n "${rel_pub:-}" ] || die 'Source installer is not a trusted release. Use the SHA-pinned command in the panel.'
+  [ -n "${rel_version:-}" ] && [ -n "${rel_tag:-}" ] && [ -n "${rel_pub:-}" ] || die 'Source installer is not a trusted release. Use the SHA-pinned command in the panel.'
+  case "$rel_version" in *[!0-9.]*)die 'Invalid embedded agent version.';;esac
+  printf %s "$rel_version" | grep -Eq '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' &&
+    [ "$rel_tag" = "agent-v$rel_version" ] || die 'Invalid embedded agent version or release tag.'
+  major=${rel_version%%.*};rest=${rel_version#*.};minor=${rest%%.*};patch=${rest#*.}
+  if [ "$major" -le 1 ] && { [ "$major" -lt 1 ] || [ "$minor" -lt 2 ] || { [ "$minor" -eq 2 ] && [ "$patch" -le 1 ]; }; };then
+    die 'Legacy agent versions cannot be published with a new agent tag.'
+  fi
   check=no;bundle=''
   while [ "$#" -gt 0 ];do case "$1" in
     --verify-only) check=yes;shift;;
@@ -102,11 +109,11 @@ main(){
     die 'Invalid embedded release key.'
   openssl dgst -sha256 -verify "$dwork/pub.pem" -signature "$dwork/SHA256SUMS.sig" "$dwork/SHA256SUMS" >/dev/null 2>&1 ||
     die 'Invalid release signature. Nothing installed.'
-  [ "$(head -n 1 "$dwork/SHA256SUMS")" = "# xrpanel-agent v$rel_version" ] || die 'Signed manifest is for another release.'
+  [ "$(head -n 1 "$dwork/SHA256SUMS")" = "# xrpanel-agent version=$rel_version tag=$rel_tag" ] || die 'Signed manifest is for another release.'
   name="xrpanel-agent-linux-$arch"
   for a in "$name" xrpanel-agent.service; do asset "$a" && digest_ok "$a" || die "Checksum verification failed for $a. Nothing installed.";done
   actual=$(od -An -tu1 -j18 -N2 "$dwork/$name" | awk '{$1=$1;print}');[ "$actual" = "$machine" ] || die 'Wrong binary architecture.'
-  [ "$check" = no ] || { printf 'Verified official release v%s (%s).\n' "$rel_version" "$arch";return; }
+  [ "$check" = no ] || { printf 'Verified official agent release %s (%s).\n' "$rel_tag" "$arch";return; }
   [ "$(id -u)" -eq 0 ] || die 'Installation needs root (use sudo).'
   [ -d /run/systemd/system ] && sc show --property=Version --value >/dev/null || die 'Running systemd is required. No system files changed.'
   # Allow only documented setup options: the production service owns one fixed env path.
