@@ -20,7 +20,7 @@ import (
 	"unicode"
 )
 
-var version = "1.2.0"
+var version = "1.2.1"
 var semVersion = regexp.MustCompile(`^Xray ([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:[ \r\n]|$)`)
 
 type candidate struct {

@@ -9,6 +9,7 @@ test('REALITY link is replaced locally by a single template marker; no UUID esca
  const parsed=parseVless(base+'type=raw&security=reality&sni=front.example&pbk='+key+'&sid=&flow=xtls-rprx-vision&headerType=none#Amsterdam');
  assert.equal(parsed.label,'Amsterdam'); assert.equal(parsed.client.public_key,key); assert.equal(parsed.client.short_id,'');
  const profiles=clientProfile(parsed.client); assert.equal(profiles.happ.inbounds[0].protocol,'socks');assert.equal(profiles.onexray.inbounds,undefined);
+ for(const p of Object.values(profiles))assert.deepEqual(p.outbounds[0].settings,{address:'vpn.example',port:443,id:'{{UUID}}',encryption:'none',flow:'xtls-rprx-vision'});
  for(const p of Object.values(profiles))assert.equal(JSON.stringify(p).split('{{UUID}}').length,2);
  assert.ok(!JSON.stringify([parsed,profiles]).includes(cred));assert.deepEqual(inspectDraft(profiles.onexray),parsed.client);
 });

@@ -12,7 +12,7 @@ test('unambiguous auto setup is one confirmation; explicit SID normalization, mu
  assert.equal(v.sources.address,'detected');let approval=await f.admin(r+'/approve','POST',{revision:v.revision});assert.equal(approval.status,200);const id=approval.data.node_id;
  assert.ok((await f.request('/api/v1/agent/state','GET',undefined,k)).data.entries.length===0);
  await f.admin('nodes/'+id+'/client-check','POST',{checked:true});assert.ok((await f.admin('state')).data.nodes.find(n=>n.id===id).client_checked_at);
- const cfg=(await f.admin('nodes/'+id+'/config')).data;cfg.onexray.outbounds[0].settings.vnext[0].port=9446;assert.equal((await f.admin('nodes/'+id+'/config','PATCH',cfg)).status,200);
+ const cfg=(await f.admin('nodes/'+id+'/config')).data;cfg.onexray.outbounds[0].settings.port=9446;assert.equal((await f.admin('nodes/'+id+'/config','PATCH',cfg)).status,200);
  assert.equal((await f.admin('state')).data.nodes.find(n=>n.id===id).client_checked_at,null);
  const q=await make([{...C,flows:[],snames:['target.example','other.example'],short_ids:['ab00000000000000','0000000000000000']}]);v=(await f.admin(q.r)).data;assert.equal(v.status,'needs_input');assert.equal(v.client.flow,undefined);assert.equal(v.client.sni,undefined);
  const client={...v.client,flow:'',sni:'other.example',short_id:'ab'};const p=clientProfile(client);

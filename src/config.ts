@@ -115,6 +115,34 @@ export function render(template: string, credential: string, label: string) {
   return profile;
 }
 
+// Xray 26.12.22 removed the legacy VLESS settings.vnext format. All accepted
+// xrpanel templates have one outbound, one endpoint and one user. Normalize
+// only the disposable JSON response: keep the original templates and UUIDs in
+// D1 and keep the native-link representability check on those original shapes.
+export function flatVlessProfile(profile: JsonObject): JsonObject {
+  const outbound = object((profile.outbounds as unknown[])[0]);
+  const settings = object(outbound.settings);
+  if (!Array.isArray(settings.vnext)) {
+    if (!Object.hasOwn(settings, 'vnext')) return profile;
+    // A flat template may previously have used an explicitly null legacy field.
+    const { vnext, ...flat } = settings;
+    return { ...profile, outbounds: [{ ...outbound, settings: flat }] };
+  }
+  const endpoint = object(settings.vnext[0]);
+  const user = object((endpoint.users as unknown[])[0]);
+  const { vnext, ...extensions } = settings;
+  // The old nested core read the effective endpoint and user only from vnext,
+  // not from duplicate account fields at settings level. Keep settings-level
+  // extensions, and copy the effective account without resurrecting ignored
+  // defaults. Do not promote unknown endpoint fields into account settings.
+  for (const key of ['address', 'port', 'id', 'encryption', 'flow', 'level', 'email',
+    'seed', 'reverse', 'testpre', 'testseed']) delete extensions[key];
+  const { address: ignoredAddress, port: ignoredPort, vnext: ignoredVnext,
+    users: ignoredUsers, multiplex: ignoredMultiplex, ...account } = user;
+  const flat = { ...account, ...extensions, address: endpoint.address, port: endpoint.port };
+  return { ...profile, outbounds: [{ ...outbound, settings: flat }] };
+}
+
 export function vlessUrl(template: string, credential: string, label: string) {
   if (!uuidPattern.test(credential)) throw new Error('Invalid stored credential');
   const outbound = JSON.parse(template).outbounds[0];

@@ -78,7 +78,7 @@ export function clientProfile(input) {
   const stream=c.transport==='reality'?{network:'raw',security:'reality',realitySettings:{serverName:c.sni,publicKey:c.public_key,shortId:c.short_id,...optional('fingerprint',c.fingerprint),...optional('spiderX',c.spider_x)}}:{
     network:'xhttp',security:'tls',tlsSettings:{serverName:c.sni,...optional('fingerprint',c.fingerprint),...optional('alpn',c.alpn)},
     xhttpSettings:{path:c.path,...optional('host',c.host),...optional('mode',c.mode),...optional('extra',c.extra)}};
-  const onexray={outbounds:[{tag:'proxy',protocol:'vless',settings:{vnext:[{address:c.address,port:c.port,users:[{id:'{{UUID}}',encryption:'none',...(c.flow?{flow:c.flow}:{})}]}]},streamSettings:stream}]};
+  const onexray={outbounds:[{tag:'proxy',protocol:'vless',settings:{address:c.address,port:c.port,id:'{{UUID}}',encryption:'none',...(c.flow?{flow:c.flow}:{})},streamSettings:stream}]};
   const happ={...structuredClone(onexray),inbounds:[{tag:'mixed',listen:'127.0.0.1',port:10808,protocol:'socks',settings:{udp:true}}]};
   return {onexray,happ};
 }

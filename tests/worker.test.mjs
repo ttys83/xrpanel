@@ -140,7 +140,7 @@ test('D1 lifecycle, access isolation, partial subscription, expiry and hostile i
   assert.equal(one.headers.get('profile-title'), 'xrpanel');
   assert.equal(one.data.length, 1);
   assert.equal(one.data[0].remarks, 'xrpanel | test-reality');
-  assert.equal(one.data[0].outbounds[0].settings.vnext[0].users[0].id, aState.entries[0].uuid);
+  assert.equal(one.data[0].outbounds[0].settings.id, aState.entries[0].uuid);
   assert.equal(one.data[0].inbounds, undefined);
   const nodePath = 'nodes/' + a.id;
   assert.equal((await admin(nodePath, 'PATCH', { label: 'other' }, 'https://other.example')).status, 403);
@@ -750,8 +750,8 @@ test('edit saved server configuration without changing agent credentials or user
   for (const format of ['onexray', 'happ']) {
     const result = await sub(user.token, format);
     assert.equal(result.status, 200);
-    assert.equal(result.data[0].outbounds[0].settings.vnext[0].address, 'new.example');
-    assert.equal(result.data[0].outbounds[0].settings.vnext[0].users[0].id, initial.entries[0].uuid);
+    assert.equal(result.data[0].outbounds[0].settings.address, 'new.example');
+    assert.equal(result.data[0].outbounds[0].settings.id, initial.entries[0].uuid);
   }
   const direct = (await admin('users/' + user.id + '/link')).data;
   assert.equal(direct.token, user.token);

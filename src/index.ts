@@ -1,6 +1,6 @@
 import { listEnrollments, releaseInfo, createEnrollment, adminEnrollment, patchEnrollment, approveEnrollment, cancelEnrollment, enrollPublic, throttle, cleanup, checkClient } from './enrollment';
 import { version } from '../package.json';
-import { render, vlessUrl } from './config';
+import { flatVlessProfile, render, vlessUrl } from './config';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
 import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
@@ -57,7 +57,8 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
       });
     }
 
-    const profiles = baseProfiles.map(profile => {
+    const profiles = baseProfiles.map(base => {
+      const profile = flatVlessProfile(base);
       if (!rules) return profile;
       const { routing, outbounds, inbounds } = compileRouting(profile, rules, fallbackInbound);
       return { ...profile, routing, outbounds, inbounds };

@@ -46,7 +46,7 @@ const finished=new Promise(resolve=>child.on('exit',resolve));try{
  const user=await mf.admin('users','POST',{name:'Temporary',enabled:true,nodes:[id],expires_at:null});
  assert.equal(user.status,201);const clientSub=(fmt)=>mf.request('/sub/'+user.data.token+'?format='+fmt);
  assert.equal((await clientSub('happ')).status,503);
- const ready=await until(async()=>{const v=await clientSub('onexray');return v.status===200&&v.data[0];});const cid=ready.outbounds[0].settings.vnext[0].users[0].id;
+ const ready=await until(async()=>{const v=await clientSub('onexray');return v.status===200&&v.data[0];});const cid=ready.outbounds[0].settings.id;
  assert.notEqual(cid,existing);assert.ok((await rawList()).some(u=>u.account?.id===cid));assert.ok((await rawList()).some(u=>u.account?.id===existing));
  const happ=await clientSub('happ');assert.equal(happ.data[0].inbounds[0].protocol,'socks');const native=await fetch(mf.origin+'/sub/'+user.data.token+'?format=happ-native');assert.ok((await native.text()).includes('vless://'+cid+'@vpn.example:443'));
  const direct=(await mf.admin('users/'+user.data.id+'/link')).data.vless;assert.ok(direct[0].url.includes(cid));
