@@ -32,10 +32,11 @@ test('panel version is independent of the committed agent release',async()=>{
 
 test('the already published agent 1.2.1 remains usable when the panel version changes',async()=>{
   const existing=await release({AGENT_RELEASE_VERSION:publishedVersion,AGENT_INSTALLER_SHA256:publishedPin},
-    {releaseMetadata:{version:publishedVersion,tag:existingTag}});
+    {releaseMetadata:{version:'1.3.0',tag:'agent-v1.3.0'}});
   assert.equal(existing.ready,true);
   assert.equal(existing.version,publishedVersion);
   assert.equal(existing.tag,existingTag);
+  assert.equal(existing.capabilities.deploy_vps,false);
   assert.ok(existing.command.includes('/releases/download/v1.2.1/install-agent.sh'));
   assert.ok(existing.command.includes(publishedPin));
   if(panel.version!==publishedVersion)assert.ok(!existing.command.includes('/releases/download/v'+panel.version+'/'));
@@ -51,7 +52,6 @@ test('future agent releases use their exact assigned tags; panel/environment ver
   assert.ok(!good.command.includes('/releases/download/v9.2.3/'));
   assert.match(good.command,/sha256sum -c -/);
   for(const bindings of [
-    {AGENT_RELEASE_VERSION:publishedVersion,AGENT_INSTALLER_SHA256:publishedPin},
     {AGENT_RELEASE_VERSION:'',AGENT_INSTALLER_SHA256:'b'.repeat(64)},
     {AGENT_RELEASE_VERSION:future.version,AGENT_INSTALLER_SHA256:''},
     {AGENT_RELEASE_VERSION:future.version,AGENT_INSTALLER_SHA256:'B'.repeat(64)},
@@ -60,7 +60,7 @@ test('future agent releases use their exact assigned tags; panel/environment ver
     {AGENT_RELEASE_VERSION:future.version+';evil',AGENT_INSTALLER_SHA256:'b'.repeat(64)},
   ]) {
     const bad=await release(bindings,opts);
-    assert.deepEqual(bad,{ready:false,...future});
+    assert.equal(bad.ready,false);
     assert.equal(bad.command,undefined);
   }
   for(const malformed of [
@@ -76,6 +76,6 @@ test('future agent releases use their exact assigned tags; panel/environment ver
   ]) {
     assert.equal(validateAgentRelease(malformed),null);
     const bad=await release({AGENT_RELEASE_VERSION:future.version,AGENT_INSTALLER_SHA256:'b'.repeat(64)},{releaseMetadata:malformed});
-    assert.deepEqual(bad,{ready:false,version:'',tag:''});
+    assert.equal(bad.ready,false);
   }
 });

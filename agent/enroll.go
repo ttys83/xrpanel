@@ -154,14 +154,56 @@ func doctorEnv(ctx context.Context, file string) error {
 		return errors.New("локальный Xray API: проверьте HandlerService, адрес и тег inbound (GetInboundUsers)")
 	}
 	id := envVal(v, "XRPANEL_NODE_ID", "AIRONET_NODE_ID")
-	r, e := recoverIdentity(ctx, envVal(v, "XRPANEL_PANEL", "AIRONET_PANEL"), envVal(v, "XRPANEL_AGENT_KEY", "AIRONET_AGENT_KEY"))
-	if e != nil {
+	var r state
+	if e = apiJSON(ctx, envVal(v, "XRPANEL_PANEL", "AIRONET_PANEL"), "/api/v1/agent/state", envVal(v, "XRPANEL_AGENT_KEY", "AIRONET_AGENT_KEY"), nil, &r); e != nil {
 		return e
 	}
 	if r.NodeID != id || r.Inbound != tag {
-		return errors.New("saved node ID or inbound differs from the panel")
+		return errors.New("saved node ID or inbound differs from panel")
 	}
 	fmt.Println("Xray API и inbound доступны. Панель подтвердила ID агента. Внешнее клиентское соединение не проверялось.")
+	// Root doctor is explicitly read-only. It can inspect protected Nginx
+	// configuration for an exact mapping without returning the actual path.
+	if os.Geteuid() == 0 {
+		dc, cancel := context.WithTimeout(ctx, 20*time.Second)
+		d, _ := discover(dc, setupOpts{Binary: b, API: addr})
+		cancel()
+		if d.XrayVersion != "" {
+			fmt.Printf("Xray: %s\n", d.XrayVersion)
+		}
+		if d.NginxVersion != "" {
+			fmt.Printf("Nginx: %s\n", d.NginxVersion)
+		}
+		if d.StatsOK == nil {
+			fmt.Println("StatsService/policy: нет данных")
+		} else if *d.StatsOK {
+			fmt.Println("StatsService/policy: доступно")
+		} else {
+			fmt.Println("StatsService/policy: отсутствует или не подтверждено")
+		}
+		if m := r.NodeModel; m != nil && m.Version == 1 {
+			match := false
+			known := false
+			for _, c := range d.Candidates {
+				if c.Tag != tag || c.Standard == nil {
+					continue
+				}
+				known = true
+				match = c.Path == m.Path && c.ExternalPort == m.Port && len(c.SNames) == 1 && strings.EqualFold(c.SNames[0], m.SNI) && c.Endpoint == m.Address
+				if c.Standard.CertExpiresAt > 0 {
+					fmt.Printf("Сертификат (UTC): %s\n", time.UnixMilli(c.Standard.CertExpiresAt).UTC().Format(time.RFC3339))
+				}
+				fmt.Printf("DNS: %t; локальный TLS: %t\n", c.Standard.DNSOK, c.Standard.TLSOK)
+			}
+			if !known {
+				fmt.Println("Соответствие внешнего маршрута Nginx: нет данных (нужна проверка оператором)")
+			} else if match {
+				fmt.Println("Соответствие внешнего маршрута Nginx: подтверждено локально")
+			} else {
+				fmt.Println("Соответствие внешнего маршрута Nginx: расхождение")
+			}
+		}
+	}
 	return nil
 }
 func describeIssue(v string) string {
@@ -199,6 +241,9 @@ func setupFlags(name string, args []string) (setupOpts, error) {
 	f.StringVar(&o.EnvFile, "env-file", defaultEnv, "private agent.env")
 	f.StringVar(&o.CodeFile, "code-file", "", "read invitation from a mode-0600 file")
 	f.BoolVar(&o.CodeStdin, "code-stdin", false, "read invitation from standard input")
+	if name == "enroll" {
+		f.BoolVar(&o.Reconnect, "reconnect", false, "replace the key on this already-enrolled VPS")
+	}
 	if name == "doctor" {
 		f.StringVar(&o.Invocation, "service-invocation", "", "verify the running systemd invocation")
 	}
@@ -266,6 +311,17 @@ func runEnrollment(ctx context.Context, o setupOpts, probe func(context.Context,
 		if e != nil || saved != orig {
 			return errors.New("another panel is already configured; existing agent was not modified")
 		}
+		if o.Reconnect {
+			key, e := readCode(ctx, o)
+			if e != nil {
+				return e
+			}
+			if e = replaceBoundKey(ctx, o.EnvFile, orig, key); e != nil {
+				return e
+			}
+			fmt.Println("Ключ того же VPS обновлён. Состояние назначений и очередь трафика сохранены.")
+			return nil
+		}
 		if e = doctorEnv(ctx, o.EnvFile); e != nil {
 			return e
 		}
@@ -278,6 +334,9 @@ func runEnrollment(ctx context.Context, o setupOpts, probe func(context.Context,
 		return nil
 	} else if !os.IsNotExist(e) {
 		return e
+	}
+	if o.Reconnect {
+		return errors.New("переподключение требует ранее установленного agent.env на том же VPS")
 	}
 	var a attempt
 	e = readPrivateJSON(journal, &a)

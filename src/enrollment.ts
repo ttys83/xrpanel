@@ -1,5 +1,6 @@
 import agentReleaseMetadata from '../agent/release.json';
 import { validateAgentRelease } from '../agent/release-meta.js';
+import {normalizeNodeModel,generateNodeProfile} from './node-model';
 import { type Client, inspectDraft } from '../public/client-model.js';
 import { type Env, HttpError, secret, hash, localMode } from './security';
 import { bad, record, safeString, descriptor, defaults, draftClient, profiles, fields, sources, type Descriptor } from './enrollment-model';
@@ -31,7 +32,7 @@ function state(r:Row,now=Date.now()){
  const p=profiles(client,c,r.onexray&&r.happ?{onexray:JSON.parse(r.onexray),happ:JSON.parse(r.happ)}:undefined);
  const label=r.label || d?.hostname.slice(0,60) || '';
  const recent=r.probe_at!==null && now-r.probe_at<fresh;
- const problem= !d?'waiting_agent':d.issue&&d.issue!=='flow_unknown'?d.issue:!d.service_ok||!d.api_ok?d.issue||'api_unavailable':!c?'choose_inbound':!c.api_ok?'probe_failed':!recent?'probe_stale':!label?'missing_label':p.problem;
+ const problem= !d?'waiting_agent':d.issue&&d.issue!=='flow_unknown'?d.issue:!d.service_ok||!d.api_ok?d.issue||'api_unavailable':!c?'choose_inbound':!c.api_ok?'probe_failed':!recent?'probe_stale':!label?'missing_label':p.problem||(!p.model?'unsupported_node_model':'');
  let status=r.status;
  if(!terminal(status)&&r.expires_at<=now)status='expired';
  else if(status==='pending')status=problem?'needs_input':'ready';
@@ -40,11 +41,13 @@ function state(r:Row,now=Date.now()){
    ...(p.one?{onexray:JSON.parse(p.one),happ:JSON.parse(p.happ!)}:{})},p};
 }
 export function releaseInfo(env:Env,url:URL){
- const release=validateAgentRelease(agentReleaseMetadata);
- if(!release)return {ready:false,version:'',tag:''};
+ const candidate=validateAgentRelease(agentReleaseMetadata);
+ if(!candidate)return {ready:false,version:'',tag:''};
+ const release=env.AGENT_RELEASE_VERSION==='1.2.1'?{version:'1.2.1',tag:'v1.2.1',legacy:true}:candidate;
  const {version,tag}=release;
- const unavailable={ready:false,version,tag};
- const pin=env.AGENT_INSTALLER_SHA256; if(env.AGENT_RELEASE_VERSION!==version||typeof pin!=='string'||pin.length!==64||!/^[a-f0-9]{64}$/.test(pin))return unavailable;
+ const capabilities={deploy_vps:!release.legacy,stats:!release.legacy};
+ const unavailable={ready:false,version,tag,capabilities};
+ const pin=env.AGENT_INSTALLER_SHA256; if(env.AGENT_RELEASE_VERSION!==version||typeof pin!=='string'||pin.length!==64||!/^[a-f0-9]{64}$/.test(pin)||(release.legacy&&pin!=='7749228923d72c06aa5b8d596665e36477090faf23dc1c64899c819e8ef3f8bf'))return unavailable;
  const origin=localMode(url,env)?url.origin:'https://'+env.PUBLIC_HOST;
  if(origin.trim()!==origin||!/^https?:\/\/(?:[a-z0-9.-]+|\[::1\])(?::\d+)?$/i.test(origin))return unavailable;
  const asset='https://github.com/ttys83/xrpanel/releases/download/'+tag+'/install-agent.sh';
@@ -53,7 +56,7 @@ export function releaseInfo(env:Env,url:URL){
  const quoted="'"+fixed.replaceAll("'","'\\''")+"'";
  const command='xrpanel_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -- "$@"; fi; }; xrpanel_root sh -c '+quoted+' xrpanel-bootstrap --panel '+origin;
 
- return {ready:true,version,tag,command};
+ return {ready:true,version,tag,command,capabilities};
 }
 export async function listEnrollments(env:Env) {
  const all=await sql(env,select+"WHERE n.status NOT IN ('connected','cancelled') AND (i.expires_at>? OR n.status='approved') ORDER BY i.issued_at DESC LIMIT 100",Date.now()-86400_000).all<Row>();
@@ -70,7 +73,7 @@ export async function createEnrollment(env:Env,actor:string,input:Record<string,
 }
 export async function adminEnrollment(env:Env,id:string){return state(await get(env,id)).public;}
 export async function patchEnrollment(env:Env,id:string,input:Record<string,unknown>){
- record(input,['revision','tag','label','client','source','sources','onexray','happ']);const rev=expected(input.revision),r=await get(env,id),view=state(r).public;
+ record(input,['revision','tag','label','client','source','sources']);const rev=expected(input.revision),r=await get(env,id),view=state(r).public;
  if(terminal(view.status))return stopped();if(rev!==r.revision)return stale();
  const label=input.label===undefined?r.label:shapeLabel(input.label),tag=input.tag===undefined?r.tag:safeString(input.tag,100,true);
  if(label&&await sql(env,'SELECT 1 FROM nodes WHERE label=?',label).first())throw new HttpError(409,'node_exists');
@@ -107,10 +110,13 @@ export async function approveEnrollment(env:Env,actor:string,id:string,input:Rec
  if(['approved','connected'].includes(view.status))return view;
  if(rev!==r.revision)return stale();
  if(view.status!=='ready'||!p.one||!p.happ||!r.key_hash)throw new HttpError(409,'enrollment_not_ready');
+ if(!p.model)throw new HttpError(409,'unsupported_node_model');
+ const model=p.model;
+ const one=JSON.stringify(generateNodeProfile(model,'onexray','{{UUID}}',view.label)),happ=JSON.stringify(generateNodeProfile(model,'happ','{{UUID}}',view.label));
  const guard="n.id=? AND n.revision=? AND n.status='pending' AND n.descriptor=? AND n.probe_at>"+nowSQL+"-? AND i.expires_at>"+nowSQL;
  const args=[id,rev,r.descriptor,fresh];const when=Date.now();
  const changed=await env.DB.batch([
-  sql(env,'INSERT INTO nodes(id,label,inbound,transport,flow,onexray,happ,key_hash) SELECT n.proposed_id,?,?,?,?,?,?,n.key_hash FROM node_enrollments n JOIN node_invitations i ON i.id=n.id WHERE '+guard+' ON CONFLICT DO NOTHING',view.label,view.tag,view.client.transport,p.flow,p.one,p.happ,...args),
+  sql(env,'INSERT INTO nodes(id,label,inbound,transport,flow,onexray,happ,key_hash,model) SELECT n.proposed_id,?,?,?,?,?,?,n.key_hash,? FROM node_enrollments n JOIN node_invitations i ON i.id=n.id WHERE '+guard+' ON CONFLICT DO NOTHING',view.label,view.tag,'xhttp','',one,happ,JSON.stringify(model),...args),
   sql(env,"INSERT INTO audit(at,actor,action,target) SELECT ?,?,'enrollment.approved',n.id FROM node_enrollments n JOIN node_invitations i ON i.id=n.id JOIN nodes s ON s.id=n.proposed_id AND s.key_hash=n.key_hash WHERE n.id=? AND n.revision=? AND n.status='pending'",when,actor,id,rev),
   sql(env,"UPDATE node_enrollments AS n SET status='approved',node_id=proposed_id,label=?,tag=?,approved_at=?,recover_until=?,revision=revision+1 WHERE id=? AND revision=? AND status='pending' AND EXISTS(SELECT 1 FROM nodes s WHERE s.id=n.proposed_id AND s.key_hash=n.key_hash)",view.label,view.tag,when,when+recovery,id,rev),
  ]);

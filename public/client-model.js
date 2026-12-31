@@ -106,3 +106,65 @@ export function inspectDraft(p) {
   return normalizeClient(Object.fromEntries(Object.entries({transport:reality?'reality':'xhttp',address:ep.address,port:ep.port,sni:t.serverName,flow:u.flow??'',fingerprint:t.fingerprint,
     ...(reality?{public_key:t.publicKey??t.password,short_id:t.shortId,spider_x:t.spiderX}:{path:x.path,mode:x.mode,host:x.host,alpn:t.alpn,extra:x.extra})}).filter(([,v])=>v!==undefined)));
 }
+
+// A node configuration is public client parameters, never an installer or Xray
+// server configuration. The closed path is a sensitive configuration value,
+// so callers must not log this object.
+export function normalizeNodeModel(input) {
+  keys(input, ['version','transport','address','port','sni','path','host','mode','alpn','fingerprint','extra','flow','clients']);
+  if(input.version!==1 || input.transport!=='xhttp' || typeof input.path!=='string' || input.path.split('?')[0]==='/' || input.flow && input.flow!=='')fail('invalid_node_model');
+  const {version,clients,flow,...base}=input;
+  const c=normalizeClient({...base,flow:flow??''});
+  if(/^(?:localhost(?:\.|$)|127\.|0\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.|(?:22[4-9]|23\d|24\d|25[0-5])\.|::(?:1)?$|::ffff:|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)/i.test(c.address))fail('non_public_endpoint');
+  delete c.flow;
+  const model={version:1,...c};
+  if(clients!==undefined){
+    keys(clients,['onexray','happ']);const policies={};
+    for(const f of ['onexray','happ']){
+      if(clients[f]===undefined)continue;
+      const p=keys(clients[f],['tag','dns','inbounds','routing']);
+      const out={};
+      if(p.tag!==undefined){
+        if(!/^[\w.-]{1,48}$/.test(clean(p.tag,48)))fail('invalid_node_policy');out.tag=p.tag;
+      }
+      if(p.dns!==undefined){
+        // Native Happ is one VLESS link per node plus one shared routing
+        // profile, not a way to express node-specific DNS overrides.
+        if(f==='happ')fail('happ_native_dns_conflict');
+        keys(p.dns,['servers']);
+        if(!Array.isArray(p.dns.servers)||!p.dns.servers.length||p.dns.servers.length>8)fail('invalid_node_policy');
+        out.dns={servers:p.dns.servers.map(hostname)};
+      }
+      if(p.inbounds!==undefined){
+        if(!Array.isArray(p.inbounds)||p.inbounds.length>2)fail('invalid_node_policy');
+        out.inbounds=p.inbounds.map(i=>{
+          keys(i,['tag','protocol','listen','port','settings','sniffing']);
+          if(i.listen!=='127.0.0.1'||!['socks','http'].includes(i.protocol)||!Number.isInteger(i.port)||i.port<1||i.port>65535)fail('invalid_node_policy');
+          const result={protocol:i.protocol,listen:i.listen,port:i.port};
+          if(i.tag!==undefined){if(!/^[\w.-]{1,48}$/.test(clean(i.tag,48)))fail('invalid_node_policy');result.tag=i.tag;}
+          if(i.settings!==undefined){
+            keys(i.settings,['udp','auth']);
+            if(i.settings.udp!==undefined&&typeof i.settings.udp!=='boolean'||i.settings.auth!==undefined&&i.settings.auth!=='noauth')fail('invalid_node_policy');
+            result.settings={...i.settings};
+          }
+          if(i.sniffing!==undefined){
+            keys(i.sniffing,['enabled','routeOnly','metadataOnly','destOverride','domainsExcluded']);
+            for(const k of ['enabled','routeOnly','metadataOnly'])if(i.sniffing[k]!==undefined&&typeof i.sniffing[k]!=='boolean')fail('invalid_node_policy');
+            if(i.sniffing.destOverride!==undefined&&(!Array.isArray(i.sniffing.destOverride)||i.sniffing.destOverride.some(x=>!['http','tls','quic','fakedns','fakedns+others'].includes(x))))fail('invalid_node_policy');
+            if(i.sniffing.domainsExcluded!==undefined&&(!Array.isArray(i.sniffing.domainsExcluded)||i.sniffing.domainsExcluded.some(v=>!hostname(v))))fail('invalid_node_policy');
+            result.sniffing=structuredClone(i.sniffing);
+          }
+          return result;
+        });
+      }
+      if(p.routing!==undefined){
+        keys(p.routing,['rules','domainStrategy']);
+        if(p.routing.rules!==undefined&&(!Array.isArray(p.routing.rules)||p.routing.rules.length)||p.routing.domainStrategy!==undefined&&!['AsIs','IPIfNonMatch','IPOnDemand'].includes(p.routing.domainStrategy))fail('invalid_node_policy');
+        out.routing=structuredClone(p.routing);
+      }
+      if(Object.keys(out).length)policies[f]=out;
+    }
+    if(Object.keys(policies).length)model.clients=policies;
+  }
+  return model;
+}

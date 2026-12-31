@@ -1,16 +1,17 @@
-import geoData from './geodata.json';
+import {bundledGeoCatalog, type GeoCatalog} from './geodata';
 import { HttpError } from './security';
 import { object } from './config';
 
 const kinds = ['domains', 'ips', 'geosite', 'geoip'] as const;
 const sniffingProtocols = ['http', 'tls', 'quic'];
 export type RoutingRules = Record<typeof kinds[number], string[]>;
-const categorySets = {
-  geosite: new Set(geoData.geosite.categories),
-  geoip: new Set(geoData.geoip.categories),
-};
+export type RoutingMode = 'exclude' | 'selective';
+export function readMode(value:unknown):RoutingMode {
+  if(value==='exclude'||value==='selective')return value;
+  throw new HttpError(400,'invalid_route_mode');
+}
 
-export function catalog() {
+export function catalog(geoData:GeoCatalog=bundledGeoCatalog) {
   return {
     version: geoData.version,
     geosite: geoData.geosite.categories,
@@ -66,21 +67,29 @@ function readList(value: unknown, normalize: (line: string) => string) {
   return [...unique];
 }
 
-function category(value: string, type: keyof typeof categorySets) {
+function category(value: string, type: 'geosite'|'geoip', geoData:GeoCatalog) {
   const lower = value.toLowerCase();
   const code = lower.startsWith(type + ':') ? lower.slice(type.length + 1) : lower;
-  if (!categorySets[type].has(code)) throw new HttpError(400, 'unknown_geodata_category');
+  if (!geoData[type].categories.includes(code)) throw new HttpError(400, 'unknown_geodata_category');
   return code;
 }
 
-export function readRules(value: Record<string, unknown>): RoutingRules {
+export function readRules(value: Record<string, unknown>, geoData:GeoCatalog=bundledGeoCatalog, mode:RoutingMode='exclude'): RoutingRules {
+  readMode(mode);
   const rules = {
     domains: readList(value.domains, domain),
     ips: readList(value.ips, ip),
-    geosite: readList(value.geosite, line => category(line, 'geosite')),
-    geoip: readList(value.geoip, line => category(line, 'geoip')),
+    geosite: readList(value.geosite, line => category(line, 'geosite', geoData)),
+    geoip: readList(value.geoip, line => category(line, 'geoip', geoData)),
   };
   if (kinds.every(kind => !rules[kind].length)) throw new HttpError(400, 'empty_route_set');
+  // JSON subscriptions must advertise every consumed category in an HTTP
+  // header. Explicit sites/IPs are already in the JSON body. Reject a set
+  // whose required metadata cannot be delivered by the gateway.
+  // Reserve the worst-case pinned upstream URL lengths and activation
+  // timestamp so a subsequent immutable mirror/rollback cannot overflow a
+  // route set already accepted by this validator.
+  happJsonRoutingHeader(rules,mode,{...bundledGeoCatalog,activated_at:4102444800000});
   return rules;
 }
 
@@ -119,33 +128,57 @@ export function routingTargets(rules: RoutingRules) {
   };
 }
 
-export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, fallbackInbound?: FallbackInbound) {
+export function compileRouting(profile: Record<string, unknown>, rules: RoutingRules, fallbackInbound?: FallbackInbound, mode:RoutingMode='exclude') {
+  readMode(mode);
+  const selective=mode==='selective';
   const vless = object((profile.outbounds as unknown[])[0]);
   const proxyTag = typeof vless.tag === 'string' && vless.tag ? vless.tag : 'xrpanel-proxy';
   const directTag = proxyTag === 'xrpanel-direct' ? 'xrpanel-direct-1' : 'xrpanel-direct';
   const { domains, ips } = routingTargets(rules);
+  const matchTag=selective?proxyTag:directTag;
+  const defaultTag=selective?directTag:proxyTag;
   const routing = {
     domainStrategy: 'IPIfNonMatch',
     rules: [
-      ...(domains.length ? [{ type: 'field', domain: domains, outboundTag: directTag }] : []),
-      ...(ips.length ? [{ type: 'field', ip: ips, outboundTag: directTag }] : []),
+      ...(domains.length ? [{ type: 'field', domain: domains, outboundTag: matchTag }] : []),
+      ...(ips.length ? [{ type: 'field', ip: ips, outboundTag: matchTag }] : []),
     ],
   };
+  const proxy={...vless,tag:proxyTag},direct={protocol:'freedom',tag:directTag};
+  // The default outbound is first, not an unconditional last rule: the latter
+  // prevents IPIfNonMatch's second (DNS/IP) pass for domain destinations.
   return {
-    proxyTag, directTag, routing, inbounds: sniffingInbounds(profile, fallbackInbound, domains.length > 0),
-    outbounds: [{ ...vless, tag: proxyTag }, { protocol: 'freedom', tag: directTag }],
+    proxyTag, directTag, defaultTag, matchTag, routing, inbounds: sniffingInbounds(profile, fallbackInbound, domains.length > 0),
+    outbounds: selective?[direct,proxy]:[proxy,direct],
   };
 }
 
-export function geoHeader(rules: RoutingRules) {
-  if (!rules.geosite.length && !rules.geoip.length) return undefined;
+export function happJsonRoutingHeader(rules: RoutingRules, mode:RoutingMode='exclude', geoData:GeoCatalog=bundledGeoCatalog) {
+  readMode(mode);
+  const usesGeo=Boolean(rules.geosite.length||rules.geoip.length);
+  const domains=rules.geosite.map(code=>'geosite:'+code),ips=rules.geoip.map(code=>'geoip:'+code);
+  const selective=mode==='selective';
   const metadata = {
     Name: 'xrpanel GeoData',
-    GlobalProxy: 'true',
-    Geoipurl: geoData.geoip.url,
-    Geositeurl: geoData.geosite.url,
-    DirectSites: [],
-    DirectIp: [],
+    GlobalProxy: selective?'false':'true',
+    ...(usesGeo?{Geoipurl:geoData.geoip.url,Geositeurl:geoData.geosite.url}:{}),
+    ...(usesGeo&&geoData.activated_at!==undefined?{LastUpdated:String(Math.floor(geoData.activated_at/1000))}:{}),
+    DirectSites: selective?[]:domains,
+    DirectIp: selective?[]:ips,
+    ProxySites: selective?domains:[],
+    ProxyIp: selective?ips:[],
+    BlockSites:[],BlockIp:[],
+    DomainStrategy:'IPIfNonMatch',
   };
-  return 'happ://routing/onadd/' + btoa(JSON.stringify(metadata));
+  const header='happ://routing/onadd/' + btoa(JSON.stringify(metadata));
+  if(header.length>7500)throw new HttpError(400,'geodata_metadata_too_large');
+  return header;
+}
+
+// OneXray needs the provider header only for GeoData; Happ JSON uses the
+// compact header even without GeoData to replace its prior provider profile.
+// The JSON body, not this metadata, defines routing for these subscriptions.
+export function geoHeader(rules:RoutingRules,mode:RoutingMode='exclude',geoData:GeoCatalog=bundledGeoCatalog){
+  if(!rules.geosite.length&&!rules.geoip.length)return undefined;
+  return happJsonRoutingHeader(rules,mode,geoData);
 }

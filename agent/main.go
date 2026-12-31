@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -44,11 +45,13 @@ func (e entry) active(now time.Time) bool {
 }
 
 type state struct {
-	NodeID     string  `json:"node_id"`
-	Inbound    string  `json:"inbound"`
-	Flow       string  `json:"flow"`
-	Generation int64   `json:"generation"`
-	Entries    []entry `json:"entries"`
+	NodeID     string     `json:"node_id"`
+	Inbound    string     `json:"inbound"`
+	Flow       string     `json:"flow"`
+	Generation int64      `json:"generation"`
+	Lifecycle  string     `json:"lifecycle,omitempty"`
+	NodeModel  *nodeModel `json:"node_model,omitempty"`
+	Entries    []entry    `json:"entries"`
 }
 
 type result struct {
@@ -90,9 +93,14 @@ func (x xray) users(ctx context.Context) (map[string]account, error) {
 	}
 	users := make(map[string]account, len(response.Users))
 	for _, user := range response.Users {
-		if user.Email != "" {
-			users[strings.ToLower(user.Email)] = user.Account
+		k := strings.ToLower(user.Email)
+		if k == "" {
+			k = fmt.Sprintf("#unnamed:%d", len(users))
 		}
+		if _, exists := users[k]; exists {
+			return nil, errors.New("duplicate Xray user email")
+		}
+		users[k] = user.Account
 	}
 	return users, nil
 }
@@ -115,6 +123,83 @@ func (x xray) remove(ctx context.Context, email string) {
 	_, _ = x.call(ctx, "rmu", nil, "-tag="+x.inbound, email)
 }
 
+func credentialIdentity(id string) string {
+	id = strings.ToLower(id)
+	// Current VLESS validation ignores UUID's third group. Compare that same
+	// effective identity when checking collisions, conservatively on older cores.
+	if uuidPattern.MatchString(id) {
+		return id[:14] + id[18:]
+	}
+	return id
+}
+func credentialUsed(users map[string]account, id string) bool {
+	for _, u := range users {
+		if credentialIdentity(u.ID) == credentialIdentity(id) {
+			return true
+		}
+	}
+	return false
+}
+func verifiedStatus(users map[string]account, item entry, flow string, now time.Time) string {
+	for email, user := range users {
+		if email != item.email() && credentialIdentity(user.ID) == credentialIdentity(item.UUID) {
+			return "error"
+		}
+	}
+	existing, exists := users[item.email()]
+	if item.active(now) {
+		if exists && existing.ID == item.UUID && existing.Type == "xray.proxy.vless.Account" && existing.Flow == flow {
+			return "ready"
+		}
+	} else if !exists {
+		return "removed"
+	}
+	return "error"
+}
+
+// lsi exposes the configured (static) users, unlike inbounduser, which
+// exposes the mutable runtime validator. Removing a static user via rmu does
+// not prevent resurrection at the next Xray restart; fail closed for ACKs.
+func (x xray) staticCredentials(ctx context.Context) (map[string]bool, error) {
+	raw, e := x.call(ctx, "lsi", nil)
+	if e != nil {
+		return nil, e
+	}
+	var root struct {
+		Inbounds []struct {
+			Tag   string `json:"tag"`
+			Proxy struct {
+				Type  string `json:"_TypedMessage_"`
+				Users []struct {
+					Account account `json:"account"`
+				} `json:"users"`
+			} `json:"proxySettings"`
+		} `json:"inbounds"`
+	}
+	if json.Unmarshal(raw, &root) != nil || root.Inbounds == nil {
+		return nil, errors.New("invalid static inbound response")
+	}
+	found := false
+	ids := map[string]bool{}
+	for _, in := range root.Inbounds {
+		if in.Proxy.Type != "xray.proxy.vless.inbound.Config" {
+			continue
+		}
+		if in.Tag == x.inbound {
+			found = true
+		}
+		for _, u := range in.Proxy.Users {
+			if u.Account.Type != "xray.proxy.vless.Account" || u.Account.ID == "" {
+				return nil, errors.New("unknown static VLESS account format")
+			}
+			ids[credentialIdentity(u.Account.ID)] = true
+		}
+	}
+	if !found {
+		return nil, errors.New("configured inbound missing")
+	}
+	return ids, nil
+}
 func (x xray) reconcile(ctx context.Context, desired state) []result {
 	if len(desired.Entries) == 0 {
 		return nil
@@ -136,7 +221,7 @@ func (x xray) reconcileHealth(ctx context.Context, desired state) ([]result, hea
 			}
 		}
 		for _, item := range desired.Entries {
-			if _, exists := before[item.email()]; !exists && item.active(time.Now()) {
+			if _, exists := before[item.email()]; !exists && item.active(time.Now()) && !credentialUsed(before, item.UUID) {
 				x.add(ctx, item, desired.Flow)
 				changed = true
 			}
@@ -147,24 +232,33 @@ func (x xray) reconcileHealth(ctx context.Context, desired state) ([]result, hea
 	if changed {
 		after, err = x.users(ctx)
 	}
+	var static map[string]bool
+	var staticErr error
+	needRevokeProof := false
+	for _, item := range desired.Entries {
+		if !item.active(time.Now()) {
+			needRevokeProof = true
+			break
+		}
+	}
+	if needRevokeProof {
+		static, staticErr = x.staticCredentials(ctx)
+	}
 	reports := make([]result, 0, len(desired.Entries))
 	for _, item := range desired.Entries {
 		status := "error"
-		existing, exists := after[item.email()]
 		if err == nil {
-			if item.active(time.Now()) {
-				if exists && existing.ID == item.UUID && existing.Type == "xray.proxy.vless.Account" && existing.Flow == desired.Flow {
-					status = "ready"
-				}
-			} else if !exists {
-				status = "removed"
-			}
+			status = verifiedStatus(after, item, desired.Flow, time.Now())
+		}
+		if status == "removed" && (staticErr != nil || static[credentialIdentity(item.UUID)]) {
+			status = "error"
 		}
 		if item.Reported != status {
 			reports = append(reports, result{UserID: item.UserID, Version: item.Version, Status: status})
 		}
 	}
 	h.APIOK = err == nil
+	h.CheckedAt = time.Now().UnixMilli()
 	if err != nil {
 		h.Issue = "probe_failed"
 	}
@@ -179,6 +273,7 @@ type agent struct {
 	xray    xray
 	http    *http.Client
 	desired *state
+	traffic *trafficRuntime
 }
 
 func (a *agent) request(ctx context.Context, method, path string, input, output any) error {
@@ -216,6 +311,7 @@ func (a *agent) request(ctx context.Context, method, path string, input, output 
 
 func (a *agent) validate(next state) error {
 	if next.NodeID != a.nodeID || next.Inbound != a.xray.inbound || next.Entries == nil || next.Generation < 0 ||
+		(next.Lifecycle != "" && next.Lifecycle != "active" && next.Lifecycle != "reconnecting" && next.Lifecycle != "retiring" && next.Lifecycle != "retired") ||
 		(next.Flow != "" && next.Flow != "xtls-rprx-vision") {
 		return errors.New("unexpected node state")
 	}
@@ -263,7 +359,7 @@ func (a *agent) refresh(ctx context.Context) error {
 	if err := a.validate(next); err != nil {
 		return err
 	}
-	if a.desired == nil || next.Generation != a.desired.Generation {
+	if a.desired == nil || next.Generation != a.desired.Generation || next.Lifecycle != a.desired.Lifecycle {
 		if err := store(a.file, next); err != nil {
 			return errors.New("could not save node state")
 		}
@@ -373,7 +469,17 @@ func (a *agent) run(ctx context.Context) error {
 	} else if !os.IsNotExist(err) {
 		return errors.New("state unavailable")
 	}
-	coreVersion := xrayVersion(ctx, a.xray.binary)
+	// Stats own independent timeouts, journal, and retry loop. No StatsService or HTTP
+	// statistics failure can stall assignment synchronization / expiry enforcement.
+	a.traffic = &trafficRuntime{wake: make(chan struct{}, 1)}
+	if a.desired != nil {
+		a.traffic.update(*a.desired)
+	}
+	statsCtx, cancelStats := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); a.runTraffic(statsCtx) }()
+	defer func() { cancelStats(); wg.Wait() }()
 	receipt := serviceProbeReceipt{invocation: os.Getenv("INVOCATION_ID"), path: filepath.Join(filepath.Dir(a.file), "service-receipt.json")}
 	for ctx.Err() == nil {
 		// Process elapsed deadlines before a network request can delay removal.
@@ -393,8 +499,30 @@ func (a *agent) run(ctx context.Context) error {
 				_ = a.xray.reconcile(ctx, *a.desired)
 			}
 		} else {
+			a.traffic.update(*a.desired)
 			results, probe := a.xray.reconcileHealth(ctx, *a.desired)
-			probe.XrayVersion = coreVersion
+			if issue := listenerProof("/proc/self/net", a.xray.address, nil); issue != "" {
+				probe.APIOK = false
+				probe.Issue = issue
+				// A public/ambiguous control listener is not ready. Preserve
+				// successful removed evidence, never present it as a new grant.
+				changed := map[string]bool{}
+				for i := range results {
+					if results[i].Status == "ready" {
+						results[i].Status = "error"
+					}
+					changed[results[i].UserID] = true
+				}
+				for _, e := range a.desired.Entries {
+					if e.active(time.Now()) && e.Reported == "ready" && !changed[e.UserID] {
+						results = append(results, result{UserID: e.UserID, Version: e.Version, Status: "error"})
+					}
+				}
+			}
+			a.traffic.decorate(&probe)
+			if probe.XrayVersion == "" {
+				probe.XrayVersion = xrayVersion(ctx, a.xray.binary)
+			}
 			if err := a.sendReports(ctx, results, probe); err != nil {
 				log.Print("report: ", err)
 			} else {

@@ -47,7 +47,7 @@ test('existing routed OneXray user receives three old flat nodes and an already-
         streamSettings:{ network:'xhttp', security:'tls', tlsSettings:{serverName:'edge.example'},
           xhttpSettings:{path:'/old-'+i,mode:i===2?'packet-up':'auto'} },
       }] };
-      const n = await f.admin('nodes','POST',{ label:'old-'+i, inbound:'inside', transport:'xhttp', onexray:profile,happ:profile });
+      const n = await f.admin('nodes','POST',{ label:'old-'+i,inbound:'inside',model:{version:1,transport:'xhttp',address:'old-'+i+'.example',port:443,sni:'edge.example',path:'/old-'+i,mode:i===2?'packet-up':'auto'} });
       assert.equal(n.status, 201);
       old.push(n.data);
     }
@@ -80,7 +80,7 @@ test('existing routed OneXray user receives three old flat nodes and an already-
       streamSettings:{network:'xhttp',security:'tls',tlsSettings:{serverName:normalized.sni,alpn:normalized.alpn},xhttpSettings:{path:normalized.path}}
     }]};
     const oldHapp={...structuredClone(oldGenerated),inbounds:[{tag:'mixed',listen:'127.0.0.1',port:10808,protocol:'socks',settings:{udp:true}}]};
-    const patch=await f.admin(routeId,'PATCH',{revision:view.revision,client:normalized,label:'new-4',onexray:oldGenerated,happ:oldHapp});
+    const patch=await f.admin(routeId,'PATCH',{revision:view.revision,client:normalized,label:'new-4'});
     assert.equal(patch.status,200);view=patch.data;assert.equal(view.status,'ready');
     const approved=await f.admin(routeId+'/approve','POST',{revision:view.revision});
     assert.equal(approved.status,200);
@@ -132,46 +132,16 @@ test('existing routed OneXray user receives three old flat nodes and an already-
   } finally {await f.mf.dispose();}
 });
 
-test('legacy manually edited settings retain the effective account, endpoint, transport and extensions', async () => {
-  const f=await fixture();try {
-    await f.migrate('0003_onboarding.sql');
-    const template={outbounds:[{tag:'custom-proxy',protocol:'vless',
-      settings:{port:100,flow:'xtls-rprx-vision',encryption:'ignored-by-legacy',level:99,
-        customSetting:true,vnext:[{address:'effective.example',port:8443,users:[{
-          id:'{{UUID}}',encryption:'none',level:2,testpre:1,address:'ignored.example',port:1111,
-          vnext:null,
-        }]}]},
-      streamSettings:{network:'xhttp',security:'tls',tlsSettings:{serverName:'edge.example',alpn:['h2']},
-        xhttpSettings:{path:'/mixed',mode:'packet-up',extra:{xPaddingBytes:'100-1000'}}},
-      mux:{enabled:false},
-    }]};
-    const copy=structuredClone(template);delete copy.outbounds[0].settings.vnext;
-    copy.outbounds[0].settings={address:'flat.example',port:443,id:'{{UUID}}',encryption:'none',vnext:null};
-    const nodes=[];
-    for(const [label,p] of [['legacy-manual',template],['flat-null',copy]]) {
-      const r=await f.admin('nodes','POST',{label,inbound:'inside',transport:'xhttp',onexray:p,happ:p});
-      assert.equal(r.status,201);nodes.push(r.data);
-    }
-    const u=(await f.admin('users','POST',{name:'manual',enabled:true,expires_at:null,nodes:nodes.map(n=>n.id)})).data;
-    const ids=[];
-    for(const n of nodes) {
-      const e=(await f.request('/api/v1/agent/state','GET',undefined,n.key)).data.entries[0];ids.push(e.uuid);
-      assert.deepEqual((await f.request('/api/v1/agent/report','POST',{entries:[{user_id:u.id,version:e.version,status:'ready'}]},n.key)).data.applied,[true]);
-    }
-    for(const format of ['onexray','happ']) {
-      const out=await f.request('/sub/'+u.token+'?format='+format);assert.equal(out.status,200);
-      const old=out.data.find(p=>p.remarks.endsWith('legacy-manual')).outbounds[0];
-      assert.deepEqual(old.settings,{address:'effective.example',port:8443,id:ids[0],encryption:'none',level:2,testpre:1,customSetting:true});
-      assert.deepEqual(old.streamSettings,template.outbounds[0].streamSettings);
-      assert.deepEqual(old.mux,template.outbounds[0].mux);
-      assert.equal(old.tag,'custom-proxy');
-      const flat=out.data.find(p=>p.remarks.endsWith('flat-null')).outbounds[0];
-      assert.deepEqual(flat.settings,{address:'flat.example',port:443,id:ids[1],encryption:'none'});
-    }
-    // Editing still returns exactly the saved representation, not a rewritten database row.
-    const original=(await f.admin('nodes/'+nodes[0].id+'/config')).data.onexray;
-    assert.deepEqual(original,template);
-  }finally{await f.mf.dispose();}
+test('legacy extensions which cannot be expressed block conversion instead of being silently dropped',async()=>{
+ const f=await fixture();try{
+ const template={outbounds:[{tag:'custom-proxy',protocol:'vless',settings:{address:'legacy.example',port:443,id:'{{UUID}}',encryption:'none',level:2,testpre:1},streamSettings:{network:'xhttp',security:'tls',tlsSettings:{serverName:'edge.example'},xhttpSettings:{path:'/mixed'}},mux:{enabled:false}}]};
+ const id='00000000-0000-4000-8000-000000000057';
+ await f.db.prepare('INSERT INTO nodes(id,label,inbound,transport,flow,onexray,happ,key_hash) VALUES(?,?,?,?,?,?,?,?)').bind(id,'legacy extended','inside','xhttp','',JSON.stringify(template),JSON.stringify(template),digest(token())).run();
+ const r=await f.admin('models/preflight');assert.equal(r.status,200);
+ const n=r.data.nodes.find(x=>x.id===id);assert.equal(n.status,'blocked');assert.ok(n.issues.length);
+ assert.doesNotMatch(JSON.stringify(r.data),/\{\{UUID\}\}|\/mixed|legacy\.example/);
+ assert.equal((await f.admin('nodes/'+id+'/config')).status,409);
+ }finally{await f.mf.dispose();}
 });
 
 test('new generated REALITY and XHTTP profiles use the current flat format on both cores', async () => {

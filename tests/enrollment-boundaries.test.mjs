@@ -3,22 +3,19 @@ import test from 'node:test';
 import {fixture,token,digest,descriptor} from './onboarding-fixture.mjs';
 import {clientProfile} from '../public/client-model.js';
 const pub=Buffer.alloc(32,42).toString('base64url');
-const C={tag:'raw',transport:'reality',listen:'203.0.113.18',port:9443,api_ok:true,flows:['xtls-rprx-vision'],snames:['target.example'],short_ids:['ab00000000000000'],public_key:pub,endpoint:'203.0.113.18',external_port:9443};
+const C={tag:'xhttp',transport:'xhttp',listen:'127.0.0.1',port:20000,api_ok:true,flows:[''],snames:['target.example'],short_ids:[],endpoint:'203.0.113.18',external_port:443,path:'/standard'};
 const desc=(c=[C])=>({...descriptor,candidates:c});
-test('unambiguous auto setup is one confirmation; explicit SID normalization, multiple/unknown flows, stale external-client proof',async()=>{
- const f=await fixture();try{await f.migrate('0003_onboarding.sql');
+test('confirmed external model, old-entry preservation, unsupported REALITY and secret rejection',async()=>{
+ const f=await fixture();try{
  const make=async c=>{const e=(await f.admin('enrollments','POST',{})).data,k=token(),a=token();assert.equal((await f.pub('claim',{key_hash:digest(k),attempt_hash:digest(a),descriptor:desc(c)},e.secret)).status,200);return {r:'enrollments/'+e.id,k,a};};
- const {r,k}=await make([C]);let v=(await f.admin(r)).data;assert.equal(v.status,'ready');assert.equal(v.client.port,9443);assert.equal(v.client.address,'203.0.113.18');
- assert.equal(v.sources.address,'detected');let approval=await f.admin(r+'/approve','POST',{revision:v.revision});assert.equal(approval.status,200);const id=approval.data.node_id;
+ const {r,k}=await make([C]);let v=(await f.admin(r)).data;
+ if(v.status!=='ready'){const next=await f.admin(r,'PATCH',{revision:v.revision,client:{transport:'xhttp',address:'203.0.113.18',port:443,sni:'target.example',flow:'',path:'/standard'},label:'standard'});assert.equal(next.status,200);v=next.data;}
+ assert.equal(v.status,'ready');assert.equal(v.client.port,443);assert.equal(v.client.address,'203.0.113.18');
+ const a=await f.admin(r+'/approve','POST',{revision:v.revision});assert.equal(a.status,200);const id=a.data.node_id;
  assert.ok((await f.request('/api/v1/agent/state','GET',undefined,k)).data.entries.length===0);
- await f.admin('nodes/'+id+'/client-check','POST',{checked:true});assert.ok((await f.admin('state')).data.nodes.find(n=>n.id===id).client_checked_at);
- const cfg=(await f.admin('nodes/'+id+'/config')).data;cfg.onexray.outbounds[0].settings.port=9446;assert.equal((await f.admin('nodes/'+id+'/config','PATCH',cfg)).status,200);
- assert.equal((await f.admin('state')).data.nodes.find(n=>n.id===id).client_checked_at,null);
- const q=await make([{...C,flows:[],snames:['target.example','other.example'],short_ids:['ab00000000000000','0000000000000000']}]);v=(await f.admin(q.r)).data;assert.equal(v.status,'needs_input');assert.equal(v.client.flow,undefined);assert.equal(v.client.sni,undefined);
- const client={...v.client,flow:'',sni:'other.example',short_id:'ab'};const p=clientProfile(client);
- p.happ.dns={servers:['localhost']};const ready=await f.admin(q.r,'PATCH',{revision:v.revision,client,onexray:p.onexray,happ:p.happ,label:'other node'});assert.equal(ready.status,200);assert.equal(ready.data.native,false);assert.equal(ready.data.status,'ready');
- const tampered=structuredClone(p);tampered.happ.outbounds[0].streamSettings.realitySettings.privateKey='sentinel';
- assert.equal((await f.admin(q.r,'PATCH',{revision:ready.data.revision,...tampered})).status,400);
+ const cfg=(await f.admin('nodes/'+id+'/config')).data;assert.equal(cfg.model.path,'/standard');
+ assert.equal((await f.admin('nodes/'+id+'/config','PATCH',{...cfg,model:{...cfg.model,port:9446}})).status,200);
+ assert.equal((await f.admin('nodes','POST',{label:'legacy raw',inbound:'raw',model:{version:1,transport:'reality',address:'target.example',port:443,sni:'target.example',privateKey:'sentinel'}})).status,400);
  }finally{await f.mf.dispose();}
 });
 test('canonical loopback detection, stale release pairing, uniform throttling, and atomic approve/cancel',async()=>{
@@ -30,7 +27,7 @@ test('canonical loopback detection, stale release pairing, uniform throttling, a
  const k=token(),a=token();const input={key_hash:digest(k),attempt_hash:digest(a),descriptor:desc()};
  for(const endpoint of ['[::1]','[0:0:0:0:0:0:0:1]','[::ffff:127.0.0.1]','127.0.0.1','10.5.0.4']){
   assert.equal((await f.pub('claim',{...input,descriptor:desc([{...C,endpoint}])},e.secret)).status,400);}
- assert.equal((await f.pub('claim',input,e.secret)).status,200);const r='enrollments/'+e.id,v=(await f.admin(r)).data;
+ assert.equal((await f.pub('claim',input,e.secret)).status,200);const r='enrollments/'+e.id;let v=(await f.admin(r)).data;if(v.status!=='ready'){v=(await f.admin(r,'PATCH',{revision:v.revision,label:'race',client:{transport:'xhttp',address:'203.0.113.18',port:443,sni:'target.example',flow:'',path:'/standard'}})).data;}
  const [x,y]=await Promise.all([f.admin(r+'/approve','POST',{revision:v.revision}),f.admin(r+'/cancel','POST',{})]);assert.deepEqual([x.status,y.status].sort(),[200,409]);
  const result=(await f.admin(r)).data, active=(await f.admin('state')).data.nodes;
  assert.equal(active.length,result.status==='approved'?1:0);

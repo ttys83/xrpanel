@@ -1,5 +1,21 @@
 # Интерфейсы xrpanel v1
 
+## Контракты 1.3.0
+
+Все административные запросы остаются под Cloudflare Access/Origin; доставка агента и подписки — под прежними ключами и URL. Изменения согласуются через version/revision.
+
+- Узел: POST /api/v1/admin/nodes принимает {label,inbound,model}; GET/PATCH /api/v1/admin/nodes/:id/config отдаёт/принимает {id,label,inbound,model,revision}. model — version:1, transport:xhttp, address, port, sni, path и допустимые host, mode, alpn, fingerprint, extra, clients. Не меняйте inbound и ранее выданный endpoint без сохранённого прежнего входа. Для назначенного узла изменение endpoint требует явного old_entry_verified.
+- GET /api/v1/admin/models/preflight — редактированный отчёт по моделям и маршрутам, без закрытого пути; POST /models/apply — полный revision-bound план с положительными доказательствами standard_verified и client_verified по каждому узлу. До deployment используйте [защищённую офлайн-проверку](docs/profile-migration.md) и CAS.
+- POST /api/v1/admin/users/:id/deactivate {version}; DELETE /api/v1/admin/users/:id {version}; выдача закрывается немедленно, удаление ждёт подтверждения отзыва. GET /api/v1/admin/archive — обезличенные ID и выведенные узлы; история сохраняется.
+- POST /api/v1/admin/nodes/:id/reconnect {revision} возвращает одноразовый новый ключ для **того же VPS**. POST /nodes/:id/retire {revision}; POST /nodes/:id/retire/confirm {revision,confirmed:true,proof:"local_revocation_verified"} только после фактического локального отзыва. Серверный key не является drain-токеном.
+- GET /api/v1/admin/users/:id/traffic?from=...&to=...&granularity=hour|day[&node_id=...] — UTC epoch ms, правая граница исключена, ответ содержит total, lifetime, nodes, series, timezone, bucket_from/bucket_to. Статусы complete/partial/no_data; отсутствие данных — null, не 0; значения больше безопасного JS integer передаются десятичной строкой. Почасовые 90 дней, дневные/итог бессрочно; старые агенты продолжают control plane без статистики.
+- POST /api/v1/agent/traffic с прежним Bearer: {stream_id,seq,payload,digest}; payload — строка JSON {samples:[{user_id,from,to,upload,download,complete,reason}]}, максимум 25, digest — SHA-256 точных bytes payload, пакет идемпотентен. ACK возвращает тот же stream_id/seq/digest. POST /api/v1/agent/traffic/drain {stream_id,seq,token_hash} — отдельная ограниченная авторизация поздней очереди только после вывода; ключ retired node не получает state. 429 — очередь сохраняется, отзыв не блокируется.
+- Наборы маршрутов имеют mode:exclude (совпало напрямую) или selective (совпало через VPN), прочее наоборот; старые наборы exclude. Preview и подписка используют одну логику. Direct VLESS не передаёт маршруты.
+- GET /api/v1/admin/geodata — active/available/previous/available_verified/rollback_ready/checked_at; POST /geodata/check, /geodata/activate {version}, /geodata/rollback. Верифицированное immutable-зеркало требуется до активации и отката; проверка и активация разделены.
+- GET /api/v1/admin/state добавляет lifecycle/revocation, diagnostics, версии Xray/Nginx/agent, traffic_30d, xrayRelease, geodata; releaseInfo сохраняет старый v1.2.1 bootstrap при прежнем pin и отдельно включает новые capabilities.
+- Прежние поля agent state/report и URL подписок сохранены. Нижеследующие описание RAW/REALITY, full-JSON admin inputs и ручная отметка клиента относятся к 1.2.x; они не являются поддерживаемым способом создавать узлы в 1.3.0.
+
+
 Все тела JSON. Время в миллисекундах Unix UTC. Ошибки в форме `{"error":"code"}`. Ответы запрещают кэширование. Административные запросы требуют Cloudflare Access, а мутации требуют совпадающий `Origin`. В локальном режиме используется Basic Auth на loopback.
 
 | Метод и путь | Данные |

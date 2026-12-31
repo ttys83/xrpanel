@@ -39,6 +39,10 @@ r=$d/release
 verify(){ sh "$r/install-agent.sh" --verify-only --bundle-dir "$r" >/dev/null 2>&1; }
 reject(){ if verify;then echo "accepted_$1";exit 1;fi; }
 verify
+test -x "$r/install-vps.sh"
+cp "$r/install-vps.sh" "$d/vps-script"; printf x >> "$r/install-vps.sh"
+reject bad_vps_script
+cp "$d/vps-script" "$r/install-vps.sh"
 test "$(head -n 1 "$r/SHA256SUMS")" = '# xrpanel-agent version=9.2.3 tag=agent-v9.2.3'
 grep -Fx "readonly rel_version='9.2.3'" "$r/install-agent.sh"
 grep -Fx "readonly rel_tag='agent-v9.2.3'" "$r/install-agent.sh"

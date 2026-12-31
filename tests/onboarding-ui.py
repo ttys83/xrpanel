@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as td:
     page=ctx.new_page();ex=[];wires=[];page.on('pageerror',lambda e:ex.append(str(e)))
     page.on('request',lambda r:wires.append((r.url,r.post_data or '')));page.set_default_timeout(6500)
     page.goto(origin+'/');expect(page.locator('.brand-version')).to_have_text('v.'+panel_version)
+    if width<760: page.get_by_role('button',name='Навигация').click()
     page.get_by_role('button',name='Серверы',exact=True).click()
     page.get_by_role('button',name='Подключить VPS',exact=True).click()
     expect(page.get_by_role('heading',name='Новое подключение')).to_be_visible()
@@ -40,7 +41,7 @@ with tempfile.TemporaryDirectory() as td:
     page.get_by_role('button',name='Импортировать VLESS').click()
     raw_id='00000000-0000-4000-8000-000000000057';link='vless://'+raw_id+'@vpn-'+str(width)+'.example:443?security=tls&type=xhttp&sni=edge.example&path=%2Fedge&mode=packet-up'
     page.get_by_label('Рабочая VLESS-ссылка').fill(link+'&unknown=private-test');page.get_by_role('button',name='Применить ссылку').click()
-    expect(page.get_by_text('Для этой ссылки нужен расширенный режим',exact=False)).to_be_visible()
+    expect(page.get_by_text('Параметры этой ссылки нельзя перенести без потерь.',exact=False)).to_be_visible()
     page.get_by_label('Рабочая VLESS-ссылка').fill(link);page.get_by_role('button',name='Применить ссылку').click()
     expect(page.get_by_label('Публичный адрес',exact=True)).to_have_value('vpn-'+str(width)+'.example')
     page.get_by_role('button',name='Сохранить черновик').click();expect(page.get_by_text('Черновик сохранён',exact=False)).to_be_visible()

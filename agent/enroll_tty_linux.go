@@ -32,7 +32,7 @@ func ttyCode(ctx context.Context) (string, error) {
 		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&old)))
 		fmt.Fprintln(f)
 	}()
-	fmt.Fprint(f, "Код приглашения (ввод скрыт): ")
+	fmt.Fprint(f, "Код приглашения / новый ключ агента (ввод скрыт): ")
 	type answer struct {
 		s string
 		e error

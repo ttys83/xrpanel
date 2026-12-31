@@ -88,9 +88,15 @@ main(){
   while [ "$#" -gt 0 ];do case "$1" in
     --verify-only) check=yes;shift;;
     --bundle-dir) [ "$#" -ge 2 ] || die 'Expected directory';bundle=$(CDPATH= cd -- "$2" && pwd);shift 2;;
-    --help) printf '%s\n' 'install-agent.sh [--verify-only] [--bundle-dir DIR] --panel HTTPS_ORIGIN [--code-file FILE | --code-stdin] [--unit UNIT --api LOOPBACK:PORT --config FILE | --confdir DIR]';return;;
+    --help) printf '%s\n' 'install-agent.sh [--verify-only] [--bundle-dir DIR] [--deploy-vps plan|apply|verify|reconfigure-plan|reconfigure-apply|reconfigure-recover --domain DOMAIN --email ACME_EMAIL [--plan-id PLAN_ID]] --panel HTTPS_ORIGIN [--code-file FILE | --code-stdin] [--unit UNIT --api LOOPBACK:PORT --config FILE | --confdir DIR]';return;;
     *)break;;
   esac;done
+  vps_action='';vps_domain='';vps_email=''
+  if [ "${1:-}" = --deploy-vps ];then
+    [ "$#" -ge 6 ] && [ "$3" = --domain ] && [ "$5" = --email ] || die 'Expected --deploy-vps plan|apply|verify --domain DOMAIN --email ACME_EMAIL.'
+    vps_action=$2;vps_domain=$4;vps_email=$6;shift 6
+    case "$vps_action" in plan|verify|reconfigure-plan|reconfigure-recover) [ "$#" = 0 ] || die 'Maintenance does not enroll.';;reconfigure-apply) [ "$#" = 2 ] && [ "$1" = --plan-id ] || die 'Expected --plan-id from the reviewed plan.';vps_plan_id=$2;shift 2;;apply) [ "$#" -gt 0 ] || die 'Apply requires enrollment options.';;*)die 'Unknown VPS operation.';;esac
+  fi
   [ "$(uname -s)" = Linux ] || die 'Only Linux is supported.'
   case "$(uname -m)" in x86_64|amd64) arch=amd64; machine='62 0';; aarch64|arm64) arch=arm64;machine='183 0';; *)die 'Supported architectures: Linux amd64 / arm64.';;esac
   dwork=$(mktemp -d); trap 'test -z "$dwork" || rm -rf -- "$dwork"' EXIT
@@ -111,11 +117,16 @@ main(){
     die 'Invalid release signature. Nothing installed.'
   [ "$(head -n 1 "$dwork/SHA256SUMS")" = "# xrpanel-agent version=$rel_version tag=$rel_tag" ] || die 'Signed manifest is for another release.'
   name="xrpanel-agent-linux-$arch"
-  for a in "$name" xrpanel-agent.service; do asset "$a" && digest_ok "$a" || die "Checksum verification failed for $a. Nothing installed.";done
+  for a in "$name" xrpanel-agent.service install-vps.sh; do asset "$a" && digest_ok "$a" || die "Checksum verification failed for $a. Nothing installed.";done
   actual=$(od -An -tu1 -j18 -N2 "$dwork/$name" | awk '{$1=$1;print}');[ "$actual" = "$machine" ] || die 'Wrong binary architecture.'
   [ "$check" = no ] || { printf 'Verified official agent release %s (%s).\n' "$rel_tag" "$arch";return; }
   [ "$(id -u)" -eq 0 ] || die 'Installation needs root (use sudo).'
   [ -d /run/systemd/system ] && sc show --property=Version --value >/dev/null || die 'Running systemd is required. No system files changed.'
+  case "$vps_action" in
+   plan|verify|reconfigure-recover) sh "$dwork/install-vps.sh" "$vps_action" "$vps_domain" "$vps_email";return;;
+   reconfigure-plan) chmod 0755 "$dwork/$name";XRPANEL_DIAGNOSTIC_BIN="$dwork/$name" sh "$dwork/install-vps.sh" "$vps_action" "$vps_domain" "$vps_email";return;;
+   reconfigure-apply) sh "$dwork/install-vps.sh" "$vps_action" "$vps_domain" "$vps_email" "$vps_plan_id";return;;
+  esac
   # Allow only documented setup options: the production service owns one fixed env path.
   for opt in "$@";do case "$opt" in --env-file*|-env-file*|--help|-h)die 'The installer must use /etc/xrpanel/agent.env.';;esac;done
   for dir in /usr/local/bin /etc/systemd/system /etc/xrpanel;do
@@ -128,6 +139,13 @@ main(){
   safe_target /etc/xrpanel/install.lock || die 'Unsafe lock path.'
   exec 9>>/etc/xrpanel/install.lock
   flock -n 9 || die 'Another xrpanel installation is running.'
+  if [ "$vps_action" = apply ];then
+    # These options are fixed by the signed dedicated VPS template. Reject caller
+    # overrides rather than allowing a second incompatible or public inbound.
+    for opt in "$@";do case "$opt" in --unit*|-unit*|--api*|-api*|--config*|-config*|--confdir*|-confdir*|--xray-bin*|-xray-bin*)die 'The dedicated VPS uses fixed local settings.';;esac;done
+    sh "$dwork/install-vps.sh" apply "$vps_domain" "$vps_email" || die 'Standard VPS configuration did not finish.'
+    set -- "$@" --unit xrpanel-xray.service --api 127.0.0.1:10085 --config /etc/xrpanel-vps/xray.json --xray-bin /usr/local/lib/xrpanel-vps/xray
+  fi
   # Stage in a trusted, executable directory even if /tmp is mounted noexec.
   stage=$(mktemp /usr/local/bin/.xrpanel-setup-XXXXXX)
   trap 'rm -f -- "$stage"; rm -rf -- "$dwork"' EXIT

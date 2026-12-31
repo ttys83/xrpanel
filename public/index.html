@@ -8,7 +8,8 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <aside class="sidebar">
+  <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Навигация" aria-expanded="false" aria-controls="sidebar">☰</button>
+  <aside class="sidebar" id="sidebar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">X</span>
       <div class="brand-label">
@@ -20,6 +21,7 @@
       <button type="button" class="nav" data-page="users" aria-current="page">Пользователи</button>
       <button type="button" class="nav" data-page="nodes">Серверы</button>
       <button type="button" class="nav" data-page="routes">Маршруты</button>
+      <button type="button" class="nav" data-page="archive">Архив</button>
       <button type="button" class="nav" data-page="audit">Журнал</button>
     </nav>
   </aside>

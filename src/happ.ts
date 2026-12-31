@@ -1,6 +1,6 @@
-import { routingTargets, type RoutingRules } from './routing';
+import { routingTargets, readMode, type RoutingRules, type RoutingMode } from './routing';
 import type { Env } from './security';
-import geoData from './geodata.json';
+import {bundledGeoCatalog, type GeoCatalog} from './geodata';
 
 type JsonObject = Record<string, unknown>;
 
@@ -58,30 +58,32 @@ export function happHeaders(env: Env, expiresAt: number | null, xrayTun: boolean
   return headers;
 }
 
-export function happNativeProfile(rules: RoutingRules) {
+export function happNativeProfile(rules: RoutingRules, mode:RoutingMode='exclude', geoData:GeoCatalog=bundledGeoCatalog) {
+  readMode(mode); const selective=mode==='selective';
   const { domains, ips } = routingTargets(rules);
   const useGeoData = rules.geosite.length || rules.geoip.length;
   return {
     Name: 'xrpanel',
-    GlobalProxy: 'true',
+    GlobalProxy: selective?'false':'true',
     DomainStrategy: 'IPIfNonMatch',
     ...(useGeoData ? { Geoipurl: geoData.geoip.url, Geositeurl: geoData.geosite.url } : {}),
-    DirectSites: domains,
-    DirectIp: ips,
-    ProxySites: [],
-    ProxyIp: [],
+    ...(useGeoData&&geoData.activated_at!==undefined?{LastUpdated:String(Math.floor(geoData.activated_at/1000))}:{}),
+    DirectSites: selective?[]:domains,
+    DirectIp: selective?[]:ips,
+    ProxySites: selective?domains:[],
+    ProxyIp: selective?ips:[],
     BlockSites: [],
     BlockIp: [],
   };
 }
 
-export function happNativeRouting(rules: RoutingRules | null, headers: Record<string, string>) {
+export function happNativeRouting(rules: RoutingRules | null, headers: Record<string, string>, mode:RoutingMode='exclude', geoData:GeoCatalog=bundledGeoCatalog) {
   headers['routing-enable'] = rules ? 'true' : '0';
   if (!rules) {
     headers.routing = 'happ://routing/off';
     return '';
   }
-  const link = 'happ://routing/onadd/' + btoa(JSON.stringify(happNativeProfile(rules)));
+  const link = 'happ://routing/onadd/' + btoa(JSON.stringify(happNativeProfile(rules,mode,geoData)));
   // A long profile can also travel on its own line in the plain-text subscription.
   if (link.length > 7500) return link + '\n';
   headers.routing = link;

@@ -238,3 +238,49 @@ func TestFreshInvocationReceiptOnlyAfterHealthyAuthorizedReport(t *testing.T) {
 		t.Fatal("failed report did not cancel local success")
 	}
 }
+
+func TestReconnectOnlySameBoundIdentity(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0700)
+	path := filepath.Join(dir, "agent.env")
+	key := strings.Repeat("a", 43)
+	nextKey := strings.Repeat("b", 43)
+	node := nodeA
+	claimNode := userA
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agent/state" || r.Header.Get("Authorization") != "Bearer "+nextKey {
+			t.Error("unexpected auth route")
+			w.WriteHeader(401)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"node_id": claimNode, "inbound": "managed", "generation": 2, "flow": "", "lifecycle": "reconnecting", "entries": []any{}})
+	}))
+	defer srv.Close()
+	env := []byte("XRPANEL_PANEL=" + srv.URL + "\nXRPANEL_NODE_ID=" + node + "\nXRAY_INBOUND=managed\nXRAY_BIN=/usr/bin/xray\nXRAY_API=127.0.0.1:8080\nXRPANEL_AGENT_KEY=" + key + "\nXRPANEL_STATE_DIR=" + dir + "\n")
+	if e := os.WriteFile(path, env, 0600); e != nil {
+		t.Fatal(e)
+	}
+	traffic := filepath.Join(dir, "traffic.json")
+	if e := os.WriteFile(traffic, []byte("do not modify"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := replaceBoundKey(context.Background(), path, srv.URL, nextKey); e == nil {
+		t.Fatal("wrong node key accepted")
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(env) {
+		t.Fatal("old env modified on mismatch")
+	}
+	claimNode = node
+	if e := replaceBoundKey(context.Background(), path, srv.URL, nextKey); e != nil {
+		t.Fatal(e)
+	}
+	v, e := readEnv(path)
+	if e != nil || v["XRPANEL_AGENT_KEY"] != nextKey || v["XRPANEL_NODE_ID"] != node {
+		t.Fatal("replacement not committed")
+	}
+	b, _ := os.ReadFile(traffic)
+	if string(b) != "do not modify" {
+		t.Fatal("traffic journal changed")
+	}
+}

@@ -1,4 +1,4 @@
-import { normalizeClient, clientProfile, inspectDraft } from './client-model.js';
+import { normalizeClient } from './client-model.js';
 import { parseVless } from './vless-import.js';
 const $=(t,text,cl)=>{const e=document.createElement(t);if(text!==undefined)e.textContent=text;if(cl)e.className=cl;return e;};
 const btn=(text,action,cl)=>{const e=$('button',text,cl);e.type='button';e.addEventListener('click',action);return e;};
@@ -29,10 +29,10 @@ export function importBox(parent,onValue,opened=false){
  const info=$('p','UUID из ссылки будет удалён в этом браузере. В панель уйдут только параметры подключения.','hint');
  const input=field(area,'Рабочая VLESS-ссылка','password').i;input.placeholder='vless://…';input.autocapitalize='none';
  const err=$('p','','inline-error');err.setAttribute('role','alert');err.hidden=true;
- const apply=btn('Применить ссылку',async()=>{try{const parsed=parseVless(input.value);await onValue(parsed);input.value='';area.hidden=true;wrap.dataset.editing='no';show.setAttribute('aria-expanded','false');alertText(err,'');}catch(e){const msg={unsupported_vless_option:'Для этой ссылки нужен расширенный режим: параметры нельзя перенести без потерь. Неизвестные значения не отправлены.',unsupported_transport:'Поддерживаются только RAW / REALITY и XHTTP / TLS.',unsafe_tls:'Профили с отключённой проверкой TLS не принимаются.'}[e.message]??'Не удалось разобрать ссылку. Проверь UUID, адрес, порт и параметры.';alertText(err,msg);}});
+ const apply=btn('Применить ссылку',async()=>{try{const parsed=parseVless(input.value);await onValue(parsed);input.value='';area.hidden=true;wrap.dataset.editing='no';show.setAttribute('aria-expanded','false');alertText(err,'');}catch(e){const msg={unsupported_vless_option:'Параметры этой ссылки нельзя перенести без потерь. Неизвестные значения не отправлены.',unsupported_transport:'Поддерживается XHTTP / TLS.',unsafe_tls:'Профили с отключённой проверкой TLS не принимаются.'}[e.message]??'Не удалось разобрать ссылку. Проверь UUID, адрес, порт и параметры.';alertText(err,msg);}});
  area.append(info,apply,err);wrap.append(show,area);parent.append(wrap);return wrap;
 }
-export function wizardController({root,api,getState,showList,assign,manual,changed}){
+export function wizardController({root,api,getState,showList,assign,manual,maintenance,changed}){
  let route='',view=null,secret='',secretID='',draft,labels,originMap={},dirty=false,advanced=null,advancedText=null,generation=0,polling=false,busy=false,phase='',timer,ui={},draftVersion=0,editSeq=0;
  const errMsg=m=>{if(ui.error)alertText(ui.error,m??'');};
  const release=()=>getState()?.agentRelease??{ready:false};
@@ -49,35 +49,48 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
  function msgBanner(box,title,copyText,cl='neutral'){const b=$('div',undefined,'notice '+cl);b.append($('strong',title),$('p',copyText));box.append(b);return b;}
  function footer(box){const e=$('div',undefined,'wizard-actions');box.append(e);return e;}
  function showNew(){
-  phase='new';const b=header(1,'Новое подключение','Подключи VPS с уже работающим Xray. Подписки и действующие пользователи не изменятся.');
-  const group=$('fieldset',undefined,'mode-picker');group.append($('legend','Как заполнить профиль?'));b.append(group);
+  phase='new';const b=header(1,'Новое подключение','Выбери сценарий. Существующие узлы по умолчанию не перенастраиваются.');
+  const group=$('fieldset',undefined,'mode-picker');group.append($('legend','Как подключить VPS?'));b.append(group);
   let mode='auto',imported=null;const choices={};
-  for(const [k,name,note] of [['auto','Автоматически','Сначала получить параметры с VPS'],['vless','Импорт VLESS-ссылки','Если известна рабочая ссылка клиента']]){
-   const lab=$('label',undefined,'mode-choice'),radio=$('input');radio.type='radio';radio.name='enroll-mode';radio.value=k;radio.checked=k==='auto';const text=$('span');text.append($('strong',name),$('small',note));lab.append(radio,text);group.append(lab);choices[k]=radio;radio.onchange=()=>{mode=k;imp.hidden=mode!=='vless';if(k==='auto')imported=null;};
+  const rel=release();
+  for(const [k,name,note] of [['deploy','Развернуть чистый VPS','Debian 13: Xray, Nginx, TLS, агент'],['auto','Подключить настроенный VPS','Диагностика, без изменения конфигурации'],['vless','Импортировать VLESS','Из рабочей ссылки XHTTP / TLS'],['manual','Вручную','Структурированная конфигурация узла']]){
+   const lab=$('label',undefined,'mode-choice'),radio=$('input');radio.type='radio';radio.name='enroll-mode';radio.value=k;radio.checked=k==='auto';radio.disabled=k==='deploy'&&!rel.capabilities?.deploy_vps;
+   const text=$('span');text.append($('strong',name),$('small',note+(radio.disabled?' · Нужен новый подписанный агент':'')));lab.append(radio,text);group.append(lab);choices[k]=radio;
+   radio.onchange=()=>{mode=k;imp.hidden=mode!=='vless';fresh.hidden=mode!=='deploy';label.closest('label').hidden=mode==='manual';if(k!=='vless')imported=null;create.textContent=k==='manual'?'Открыть редактор':'Создать приглашение';create.disabled=k!=='manual'&&!rel.ready;};
   }
   const label=field(b,'Имя сервера (необязательно)','text').i;label.placeholder='Например, Амстердам';label.maxLength=60;
-  const imp=$('div');imp.hidden=true;b.append(imp);const importedNote=$('p','','hint');importBox(imp,p=>{imported=p;if(!label.value)label.value=p.label;importedNote.textContent='Разобрана ссылка: '+p.client.address+':'+p.client.port;},true);imp.append(importedNote);
-  const rel=release();
+  const fresh=$('section',undefined,'install-panel');fresh.hidden=true;b.append(fresh);
+  const domain=field(fresh,'Домен VPS','text').i,email=field(fresh,'E-mail для Certbot','email').i;
+  fresh.append($('p','DNS A/AAAA должны указывать на этот сервер. Порты 80/443 должны быть доступны. Установщик сначала проверит готовность; запуск apply — отдельное действие в терминале.','hint'));
+  const imp=$('div');imp.hidden=true;b.append(imp);const importedNote=$('p','','hint');importBox(imp,p=>{if(p.client.transport!=='xhttp')throw Error('unsupported_transport');imported=p;if(!label.value)label.value=p.label;importedNote.textContent='Разобрана ссылка: '+p.client.address+':'+p.client.port;},true);imp.append(importedNote);
   if(rel.ready)b.append($('p','Версия агента '+rel.version+' ('+rel.tag+'). Она не зависит от версии панели.','hint'));
-  else msgBanner(b,'Автоустановка пока недоступна',rel.version?'Для агента '+rel.version+' не настроена доверенная пара версии и SHA-256 официального установщика. Можно использовать расширенный режим.':'Не настроены параметры выпуска агента. Можно использовать расширенный режим.','warning');
-  const foot=footer(b);const create=btn('Создать приглашение',async()=>{if(busy)return;if(mode==='vless'&&!imported){errMsg('Сначала примени рабочую VLESS-ссылку.');return;}
+  else msgBanner(b,'Автоустановка пока недоступна','Для агента не настроена доверенная пара версии и SHA-256 официального установщика. Выбери «Вручную».','warning');
+  const foot=footer(b);const create=btn('Создать приглашение',async()=>{
+   if(busy)return;if(mode==='manual'){manual();return;}if(mode==='vless'&&!imported){errMsg('Сначала примени рабочую VLESS-ссылку.');return;}
+   const fqdn=domain.value.trim().toLowerCase(),mail=email.value.trim();
+   if(mode==='deploy'&&(!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(fqdn)||!/^[-a-zA-Z0-9_.+]+@[-a-zA-Z0-9.]+$/.test(mail))){errMsg('Укажи корректный публичный домен и e-mail.');return;}
    busy=true;create.disabled=true;const g=generation;
-   try{let x=await api('enrollments','POST',{label:label.value.trim(),mode});if(g!==generation)return;
+   try{let x=await api('enrollments','POST',{label:label.value.trim(),mode:mode==='vless'?'vless':'auto'});if(g!==generation)return;
     secret=x.secret;secretID=x.id;delete x.secret;
+    if(mode==='deploy')sessionStorage.setItem('xrpanel-deploy:'+x.id,JSON.stringify({domain:fqdn,email:mail}));
     if(imported){try{x=await api('enrollments/'+x.id,'PATCH',{revision:x.revision,client:imported.client,source:'vless'});}catch(e){view=x;navigate('#connect-vps/'+x.id);throw e;}}
     view=x;navigate('#connect-vps/'+x.id);void changed();
-   }catch(e){if(g===generation)errMsg(e.message);}finally{busy=false;create.disabled=!release().ready;}
-  },'primary');create.disabled=!release().ready;foot.append(create,btn('Расширенный режим',manual));
+   }catch(e){if(g===generation)errMsg(e.message);}finally{busy=false;create.disabled=mode!=='manual'&&!release().ready;}
+  },'primary');create.disabled=!rel.ready;foot.append(create);
  }
  function cancelCtl(foot){
   const confirm=$('div',undefined,'confirm-line');confirm.hidden=true;confirm.append($('span','Агент с этим кодом больше не сможет подключиться. '),btn('Да, отменить',async()=>{if(busy)return;busy=true;try{view=await api('enrollments/'+view.id+'/cancel','POST',{});secret='';draw(true);void changed();}catch(e){errMsg(e.message);}finally{busy=false;}}),btn('Оставить',()=>{confirm.hidden=true;}));
   foot.append(btn('Отменить приглашение',()=>{confirm.hidden=!confirm.hidden;},'quiet'),confirm);
  }
  function waiting(){
-  const b=header(2,'Ожидаем VPS','Открой терминал нужного сервера. Установщик не меняет конфигурацию Xray или Nginx.');
+  let deploy=null;try{deploy=JSON.parse(sessionStorage.getItem('xrpanel-deploy:'+view.id));}catch{};
+  const b=header(2,'Ожидаем VPS',deploy?'Развёртывание чистого Debian 13. Сначала проверь план, затем примени.':'Открой терминал нужного сервера. Установщик агента не меняет конфигурацию Xray или Nginx.');
   const panel=$('div',undefined,'install-panel');panel.append($('h3','1. Выполни проверенную команду'));b.append(panel);
-  const rel=release();if(rel.ready){const cmd=$('code',rel.command);const pre=$('pre',undefined,'command');pre.append(cmd);panel.append(pre);
-   const cc=btn('Скопировать команду',()=>copy(rel.command,cc).catch(()=>errMsg('Скопируй команду из блока вручную.')));panel.append(cc,$('p','Агент '+rel.version+' · выпуск '+rel.tag+'. SHA-256 проверяется до запуска.','hint'));}
+  const rel=release();if(rel.ready&&(!deploy||rel.capabilities?.deploy_vps)){
+   const quote=v=>"'"+String(v).replaceAll("'","'\''")+"'";
+   const display=(title,command)=>{if(title)panel.append($('h3',title));const pre=$('pre',undefined,'command');pre.append($('code',command));panel.append(pre);const cc=btn(title?'Скопировать '+title.toLowerCase():'Скопировать команду',()=>copy(command,cc).catch(()=>errMsg('Скопируй команду из блока вручную.')));panel.append(cc);};
+   if(deploy){const suffix=' --domain '+quote(deploy.domain)+' --email '+quote(deploy.email);const cut=rel.command.lastIndexOf(' --panel '),prefix=rel.command.slice(0,cut),panelArgs=rel.command.slice(cut);if(cut<0){errMsg('Не удалось сформировать проверенную команду.');return;}display('План',prefix+' --deploy-vps plan'+suffix);display('Применение',prefix+' --deploy-vps apply'+suffix+panelArgs);}else display('',rel.command);
+   panel.append($('p','Агент '+rel.version+' · выпуск '+rel.tag+'. SHA-256 проверяется до запуска.','hint'));}
   else msgBanner(panel,'Нет доверенного установщика','Попроси администратора опубликовать подписанный релиз и настроить его отпечаток.','warning');
   const code=$('div',undefined,'install-panel');code.append($('h3','2. Введи одноразовый код'),$('p','Терминал запросит код отдельно. Символы при вводе скрыты.','hint'));b.append(code);
   if(secret&&secretID===view.id){const v=field(code,'Одноразовый код','password',secret).i;v.readOnly=true;
@@ -89,7 +102,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
  function showDiag(b,d,tag){
   const panel=$('section',undefined,'local-facts');const heading=$('div',undefined,'section-head');heading.append($('div','01 / НА VPS','eyebrow'),$('h3','Локальная конфигурация'));panel.append(heading);b.append(panel);
   const facts=$('p',undefined,'hint');facts.append(document.createTextNode((d?.hostname||'Имя не передано')+' · Xray '+(d?.xray_version||'не найден')+' · агент '+(d?.agent_version||'неизвестно')));panel.append(facts);
-  const use=field(panel,'Локальный inbound','select',tag,[['','Выбери inbound'],...(d?.candidates??[]).map(c=>[c.tag,c.tag+' · '+(c.transport==='reality'?'RAW / REALITY':'XHTTP')+' · '+(c.listen||'адрес не определён')+(c.port?':'+c.port:'')])]).i;
+  const use=field(panel,'Локальный inbound','select',tag,[['','Выбери inbound'],...(d?.candidates??[]).filter(c=>c.transport==='xhttp').map(c=>[c.tag,c.tag+' · '+(c.transport==='reality'?'RAW / REALITY':'XHTTP')+' · '+(c.listen||'адрес не определён')+(c.port?':'+c.port:'')])]).i;
   use.disabled=!d?.candidates.length;
   const pickNote=$('div');panel.append(pickNote);
   async function pick(selected,discard=false){if(busy)return;busy=true;root.inert=true;try{
@@ -113,7 +126,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   const ok=Boolean(d?.service_ok&&d?.api_ok&&c?.api_ok&&view.probe_at&&Date.now()-view.probe_at<90000);
   const line=$('span',ok?'Локальный API и inbound проверены':problems[view.problem]??'Ожидаем локальную проверку',ok?'proof good':'proof warn');ui.diag.append($('p',d?.candidates.length?'Агент найден · конфигурация обнаружена':'Агент найден · требуется диагностика','hint'),line);
   if(!ok&&d&&(!d.service_ok||!d.api_ok||c&&!c.api_ok)){
-   const det=$('details');det.append($('summary','Как исправить на VPS'),$('p','Проверь активную службу и её конфиг. HandlerService должен слушать только 127.0.0.1 или ::1. После ручной правки проверь конфиг командой xray run -test -config <путь>. Перезапуск Xray выполняется отдельно, только по решению оператора. Повтори проверку установщиком.','hint'));ui.diag.append(det);
+   const det=$('details');det.append($('summary','Как исправить на VPS'),$('p','Проверь активную службу и её конфиг. HandlerService должен слушать только 127.0.0.1 или ::1. После ручной правки проверь конфиг командой xray run -test -config <путь>. Перезапуск Xray выполняется отдельно, только по решению оператора. Повтори проверку установщиком.','hint'));ui.diag.append(det);if(release().capabilities?.deploy_vps)ui.diag.append(btn('План перенастройки VPS',()=>maintenance?.({sni:draft?.sni})));
   }
  }
  const labelsFor={address:'Публичный адрес',port:'Публичный порт',sni:'TLS / SNI',flow:'Flow',public_key:'Публичный ключ REALITY',short_id:'Short ID',path:'Внешний путь XHTTP',host:'Host XHTTP',mode:'Режим XHTTP',alpn:'ALPN',fingerprint:'Fingerprint',spider_x:'SpiderX',extra:'Дополнительные параметры XHTTP'};
@@ -124,15 +137,16 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   const panel=$('section',undefined,'external-facts');panel.append($('div','02 / ДЛЯ КЛИЕНТОВ','eyebrow'),$('h3','Внешнее подключение'),$('p','За Nginx или NAT у адреса, порта и пути могут быть другие значения. Локальные настройки здесь не подставляются.','hint'));b.append(panel);
   const name=field(panel,'Имя сервера','text',labels).i;name.maxLength=60;name.oninput=()=>{labels=name.value;mark();};
   const ext=$('div');panel.append(ext);
-  importBox(ext,p=>{draft={...p.client};originMap=Object.fromEntries(Object.keys(draft).map(k=>[k,'vless']));if(!labels&&p.label){labels=p.label;name.value=labels;}advanced=null;advancedText=null;paintFields();mark();});
+  importBox(ext,p=>{if(p.client.transport!=='xhttp')throw Error('unsupported_transport');draft={...p.client};originMap=Object.fromEntries(Object.keys(draft).map(k=>[k,'vless']));if(!labels&&p.label){labels=p.label;name.value=labels;}advanced=null;advancedText=null;paintFields();mark();});
   const section=$('div');ext.append(section);function mark(){dirty=true;editSeq++;if(ui.saved)ui.saved.textContent='Есть несохранённые изменения';if(ui.error)errMsg('');validate();}
   function paintFields(){
     section.replaceChildren();ui.inputs={};const c=view.descriptor?.candidates.find(v=>v.tag===view.tag);
     const transport=draft.transport??c?.transport;
+    if(transport&&transport!=='xhttp'){section.append($('p','Этот inbound не соответствует стандарту XHTTP / TLS. Перенастрой VPS отдельно.','inline-error'));if(release().capabilities?.deploy_vps)section.append(btn('План перенастройки VPS',()=>maintenance?.({sni:draft?.sni})));return;}
     if(!transport){section.append($('p','Выбери локальный inbound выше или импортируй рабочую ссылку.','hint'));return;}
     draft.transport=transport;const r=transport==='reality';
     const title=$('div',r?'RAW / REALITY':'XHTTP / TLS','transport-pill');section.append(title);
-    if(c&&c.transport!==transport)msgBanner(section,'Транспорт не совпадает','Выбери другой inbound или замени внешние параметры.','warning');
+    if(c&&c.transport!==transport){msgBanner(section,'Транспорт не совпадает','Выбери другой inbound или замени внешние параметры.','warning');if(release().capabilities?.deploy_vps)section.append(btn('План перенастройки VPS',()=>maintenance?.({sni:draft?.sni})));}
     const grid=$('div',undefined,'wizard-grid');section.append(grid);
     const details=$('details',undefined,'extra-options');details.append($('summary','Тонкие настройки транспорта'));const inner=$('div',undefined,'wizard-grid');details.append(inner);
     const basic=['address','port','sni',...(r?['public_key','short_id','flow']:['path'])],more=r?['fingerprint','spider_x']:['host','mode','alpn','fingerprint','extra'];
@@ -142,7 +156,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
      if(k==='flow'){kind='select';opts=[['','Выбери flow'],['@none','Без flow'],['xtls-rprx-vision','xtls-rprx-vision']];value=val===''?'@none':value;}
      if(k==='mode'){kind='select';opts=[['','По умолчанию'],...['auto','packet-up','stream-up','stream-one'].map(t=>[t,t])];}
      const f=field(basic.includes(k)?grid:inner,labelsFor[k],kind,value,opts);
-     if(k==='port'){f.i.inputMode='numeric';f.i.placeholder='443';}if(k==='path')f.i.placeholder='/путь';if(k==='address')f.i.placeholder='vpn.example.com';
+     if(k==='port'){f.i.inputMode='numeric';f.i.placeholder='443';}if(k==='path'){f.i.placeholder='/путь';f.i.type='password';f.l.append(btn('Показать / скрыть путь',()=>{f.i.type=f.i.type==='password'?'text':'password'},'quiet'));};if(k==='address')f.i.placeholder='vpn.example.com';
      if(k==='short_id'&&val===undefined&&c?.short_ids.length===0)f.i.placeholder='Можно оставить пустым';
      if(k==='short_id'&&(!c?.short_ids.length||c.short_ids.includes(''))&&val===undefined){const empty=btn('Использовать пустой Short ID',()=>{draft.short_id='';originMap.short_id='manual';f.i.value='';f.hint.textContent='Вручную · пустой Short ID';empty.hidden=true;mark();},'quiet');f.l.append(empty);}
      if(k==='sni'||k==='short_id'){const values=k==='sni'?c?.snames:c?.short_ids;if(values?.length>1){const dl=$('datalist');dl.id='suggest-'+k;for(const v of values)dl.append(new Option(v));f.l.append(dl);f.i.setAttribute('list',dl.id);f.i.placeholder='Выбери или введи значение';}}
@@ -157,20 +171,8 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
      };ui.inputs[k]=f.i;
     }
     section.append(details);
-    const moreJson=$('details',undefined,'extra-options');moreJson.append($('summary','Просмотр и правка JSON'));const j=$('div');moreJson.append(j);section.append(moreJson);
-    const ppRead=()=>{try{const pp=clientProfile(draft);return advanced??(view.onexray&&!dirty?{onexray:view.onexray,happ:view.happ}:pp);}catch{return null;}};
-    moreJson.ontoggle=()=>{if(!moreJson.open)return;j.replaceChildren();const pp=ppRead();if(!pp&&!advancedText){j.append($('p','Сначала заполни внешние параметры.','hint'));return;}
-     j.append($('p','Клиентские шаблоны с {{UUID}}. Секреты и необработанные адреса подписки не принимаются.','hint'));
-     const a=field(j,'JSON OneXray','textarea',advancedText?.one??prettify(pp?.onexray)).i,h=field(j,'JSON Happ','textarea',advancedText?.happ??prettify(pp?.happ)).i;
-     function edited(){advancedText={one:a.value,happ:h.value};try{const n=JSON.parse(a.value),hp=JSON.parse(h.value),cn=inspectDraft(n),ch=inspectDraft(hp);if(JSON.stringify(cn)!==JSON.stringify(ch))throw Error();
-      advanced={onexray:n,happ:hp};draft=cn;originMap=Object.fromEntries(Object.keys(draft).map(k=>[k,'manual']));
-      for(const [k,i] of Object.entries(ui.inputs)){
-       const v=cn[k];i.value=k==='flow'&&v===''?'@none':Array.isArray(v)?v.join(','):v&&typeof v==='object'?JSON.stringify(v):v??'';
-       const hint=i.closest('label')?.querySelector('small');if(hint)hint.textContent='Вручную · из JSON';
-      }
-     }catch{advanced={invalid:true};}mark();}
-     a.oninput=h.oninput=edited;
-    };
+    const preview=$('details',undefined,'extra-options');preview.append($('summary','Структурированные параметры клиента'),$('p','OneXray, Happ и прямые ссылки формируются из единой модели узла.','hint'));section.append(preview);
+
   }
   paintFields();ui.conflict=$('div');b.append(ui.conflict);const foot=footer(b);ui.native=$('p','','hint');ui.saved=$('p','','save-state');ui.saved.setAttribute('role','status');ui.block=$('p','','validation');ui.block.setAttribute('role','status');b.insertBefore(ui.native,foot);b.insertBefore(ui.block,foot);
   ui.save=btn('Сохранить черновик',()=>runSave(false));ui.approve=btn('Подключить',()=>runSave(true),'primary');foot.append(ui.save,ui.approve);b.append(ui.saved);cancelCtl(footer(b));validate();
@@ -180,7 +182,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   ui.conflict.replaceChildren();const box=msgBanner(ui.conflict,'Заявка была обновлена','Твой ввод не потерян. Сравни изменения перед сохранением.','warning');
   const diff=$('details');diff.append($('summary','Сравнить с текущей версией'));
   const server={label:view.label,...view.client},mine={label:labels,...draft};let hits=0;
-  for(const key of new Set([...Object.keys(server),...Object.keys(mine)]))if(JSON.stringify(server[key])!==JSON.stringify(mine[key])){hits++;diff.append($('p',(labelsFor[key]??(key==='label'?'Имя сервера':key))+': панель — '+String(server[key]??'не задано')+'; черновик — '+String(mine[key]??'не задано')));}
+  for(const key of new Set([...Object.keys(server),...Object.keys(mine)]))if(JSON.stringify(server[key])!==JSON.stringify(mine[key])){hits++;diff.append($('p',(labelsFor[key]??(key==='label'?'Имя сервера':key))+': панель — '+(key==='path'?'скрыто':String(server[key]??'не задано'))+'; черновик — '+(key==='path'?'скрыто':String(mine[key]??'не задано'))));}
   if(!hits)diff.append($('p','Внешние поля совпадают. Изменилась локальная диагностика.'));box.append(diff);
   box.append(btn('Сохранить мой ввод как черновик',()=>{draftVersion=view.revision;ui.conflict.replaceChildren();void runSave(false);}),
     btn('Загрузить версию панели',()=>{dirty=false;draw(true);}));
@@ -191,10 +193,11 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   if(!c)reason='Выбери локальный inbound.';
   else if(view.descriptor.issue&&view.descriptor.issue!=='flow_unknown')reason=problems[view.descriptor.issue]??'Нужна новая локальная диагностика.';
   else if(!view.descriptor.service_ok||!view.descriptor.api_ok||!c.api_ok||Date.now()-view.probe_at>=90000)reason='Для подключения нужна свежая проверка API на VPS.';
+  else if(c.transport!=='xhttp')reason='Подключение допускается только через XHTTP / TLS.';
   else if(!labels?.trim())reason='Укажи имя сервера.';
   else if(c.transport!==draft.transport || c.flows.length&&!c.flows.includes(draft.flow))reason='Транспорт или flow не совпадает с выбранным inbound.';
   if(!reason&&c?.transport==='reality'&&((c.hints.public_key&&Object.hasOwn(draft,'public_key')&&draft.public_key!==c.hints.public_key)||(c.snames.length&&draft.sni&&!c.snames.includes(draft.sni.toLowerCase()))||(c.short_ids.length&&Object.hasOwn(draft,'short_id')&&!c.short_ids.some(s=>s.padEnd(16,'0')===draft.short_id.toLowerCase().padEnd(16,'0')))))reason='Ключ, SNI или Short ID не совпадает с локальной проверкой.';
-  if(!reason){try{if(advanced?.invalid || !Object.hasOwn(draft,'flow') || (draft.transport==='reality'&&!Object.hasOwn(draft,'short_id')) || (draft.transport==='xhttp'&&!Object.hasOwn(draft,'path')))throw Error();normalizeClient(draft);}catch{reason='Проверь обязательные внешние параметры и клиентские JSON.';}}
+  if(!reason){try{if(advanced?.invalid || !Object.hasOwn(draft,'flow') || (draft.transport==='reality'&&!Object.hasOwn(draft,'short_id')) || (draft.transport==='xhttp'&&!Object.hasOwn(draft,'path')))throw Error();normalizeClient(draft);}catch{reason='Проверь обязательные внешние параметры.';}}
   ui.block.textContent=reason||'Данные готовы к подтверждению.';ui.approve.disabled=Boolean(reason)||busy;
   ui.native.textContent=(!dirty && view.onexray && !view.native) || (advanced?.happ?.dns)?'Этот профиль нельзя представить в Happ Native. Используй подписку Happ JSON.':'';
  }
@@ -219,7 +222,7 @@ export function wizardController({root,api,getState,showList,assign,manual,chang
   if(connected||approved){
    const n=getState()?.nodes.find(n=>n.id===view.node_id);msgBanner(b,view.label||'Новый сервер',(view.tag||'')+' · '+statusLabel(s),connected?'success':'neutral');
    const group=$('div',undefined,'health-grid');b.append(group);
-   for(const [l,v] of [['Агент',connected?'В сети':'Ожидаем первый отчёт'],['Локальный Xray',n?.api_ok===1?'Проверен агентом':n?.api_ok===0?'Ошибка проверки':'Нет свежих данных'],['Доступ из клиента',n?.client_checked_at?'Отмечен оператором':'Не проверен оператором']]){const e=$('div');e.append($('small',l),$('strong',v));group.append(e);}
+   for(const [l,v] of [['Агент',connected?'В сети':'Ожидаем первый отчёт'],['Локальный Xray',n?.api_ok===1?'Проверен агентом':n?.api_ok===0?'Ошибка проверки':'Нет свежих данных'],['Статистика',n?.stats_ok===1?'Доступна':n?.stats_ok===0?'Ошибка':'Нет данных']]){const e=$('div');e.append($('small',l),$('strong',v));group.append(e);}
    const foot=footer(b);if(connected)foot.append(btn('Назначить пользователя',()=>assign(view.node_id),'primary'));foot.append(btn('К карточке сервера',()=>navigate('#server/'+view.node_id)));
   }else footer(b).append(btn('Создать новое приглашение',()=>navigate('#connect-vps'),'primary'),btn('К серверам',()=>navigate('#servers')));
  }

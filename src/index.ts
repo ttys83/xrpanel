@@ -1,8 +1,14 @@
+import {archive,deactivateOrDelete,reconnectNode,retireNode,confirmRetire} from './lifecycle';
+import {ingestTraffic,registerDrain,userTraffic,cleanupTraffic} from './traffic';
 import { listEnrollments, releaseInfo, createEnrollment, adminEnrollment, patchEnrollment, approveEnrollment, cancelEnrollment, enrollPublic, throttle, cleanup, checkClient } from './enrollment';
 import { version } from '../package.json';
-import { flatVlessProfile, render, vlessUrl } from './config';
+import {generateNodeLink,generateNodeProfile} from './node-model';
+import {checkXrayRelease,xrayRelease} from './release-check';
+import {bundledGeoCatalog,validateGeoCatalog} from './geodata';
+import {activeGeo,geoState,checkGeo,activateGeo} from './geodata-store';
+import {applyModels,modelPreflight} from './model-migration';
 import { happHeaders, happNativeRouting, happVlessLink } from './happ';
-import { canRoute, catalog, compileRouting, geoHeader, type RoutingRules } from './routing';
+import { canRoute, catalog, compileRouting, geoHeader, happJsonRoutingHeader, type RoutingRules } from './routing';
 import { administrator, type Env, HttpError, localMode, readObject, unseal } from './security';
 import { addNode, addUser, deleteRouteSet, getNodeConfig, nodeIdentity, overview, previewRouteSet, renameNode, report, rotateNodeKey, saveRouteSet, snapshot, subscriptionRows, subscriptionToken, updateNodeConfig, updateUser, userLinkRows } from './store';
 
@@ -41,30 +47,39 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     const rows = await subscriptionRows(env, match[1], format === 'onexray' ? 'onexray' : 'happ', Date.now());
     if (!rows.length) throw new HttpError(503, 'no_ready_profiles');
     const rules = rows[0].route_rules === null ? null : JSON.parse(rows[0].route_rules) as RoutingRules;
-    const baseProfiles = await Promise.all(rows.map(async row => {
-      if (rules && !canRoute(row.config)) throw new HttpError(503, 'routing_conflict');
-      return render(row.config, await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential), row.label);
+    if(rows[0].geo_active_version&&!rows[0].geo_manifest)throw new HttpError(503,'geodata_registry_missing');
+    const mode=rows[0].route_mode??'exclude',geo={...(rows[0].geo_manifest?validateGeoCatalog(JSON.parse(rows[0].geo_manifest)):bundledGeoCatalog),...(rows[0].geo_activated_at?{activated_at:rows[0].geo_activated_at}:{})};
+    const ready=await Promise.all(rows.map(async row=>{
+      if(!row.model)throw new HttpError(503,'node_model_missing');
+      const model=JSON.parse(row.model),credential=await unseal(env,'credential:'+row.user_id+':'+row.node_id,row.credential);
+      const profile=generateNodeProfile(model,format==='onexray'?'onexray':'happ',credential,row.label);
+      if(rules&&!canRoute(JSON.stringify(profile)))throw new HttpError(503,'routing_conflict');
+      return {model,credential,profile,label:row.label};
     }));
     const headers: Record<string, string> = format === 'onexray'
       ? { 'profile-title': 'xrpanel' }
       : happHeaders(env, rows[0].expires_at, useHappSocks || format === 'happ-native');
     if (format === 'happ-native') {
-      const links = baseProfiles.map(happVlessLink);
-      if (links.some(link => !link)) throw new HttpError(422, 'happ_native_use_json');
-      const routingLine = happNativeRouting(rules, headers);
+      if (ready.some(x=>!happVlessLink(x.profile))) throw new HttpError(422, 'happ_native_use_json');
+      const links=ready.map(x=>generateNodeLink(x.model,x.credential,x.label));
+      const routingLine = happNativeRouting(rules, headers,mode,geo);
       return new Response(routingLine + links.join('\n') + '\n', {
         headers: { ...securityHeaders, ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
       });
     }
 
-    const profiles = baseProfiles.map(base => {
-      const profile = flatVlessProfile(base);
+    const profiles = ready.map(({profile}) => {
       if (!rules) return profile;
-      const { routing, outbounds, inbounds } = compileRouting(profile, rules, fallbackInbound);
+      const { routing, outbounds, inbounds } = compileRouting(profile, rules, fallbackInbound,mode);
       return { ...profile, routing, outbounds, inbounds };
     });
-    const routingHeader = rules && geoHeader(rules);
-    if (routingHeader) headers.routing = routingHeader;
+    const routingHeader = rules && geoHeader(rules,mode,geo);
+    if(routingHeader)headers.routing=routingHeader;
+    if(format==='happ'&&rules){
+      headers['routing-enable']='true';
+      headers.routing=happJsonRoutingHeader(rules,mode,geo);
+    }
+    if(format==='happ'&&!rules){headers.routing='happ://routing/off';headers['routing-enable']='0';}
     if (format === 'happ' && rules && (rules.domains.length || rules.geosite.length)) headers['sniffing-enable'] = '1';
     return reply(profiles, 200, headers);
   }
@@ -75,6 +90,8 @@ async function publicRoutes(request: Request, url: URL, env: Env) {
     const node = await nodeIdentity(env, request.headers.get('Authorization'));
     return reply(await report(env, node, await readObject(request)));
   }
+  if(url.pathname==='/api/v1/agent/traffic'&&request.method==='POST')return reply(await ingestTraffic(env,request.headers.get('Authorization'),await readObject(request)));
+  if(url.pathname==='/api/v1/agent/traffic/drain'&&request.method==='POST')return reply(await registerDrain(env,request.headers.get('Authorization'),await readObject(request)));
   throw new HttpError(404, 'not_found');
 }
 
@@ -84,9 +101,25 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
     throw new HttpError(403, 'invalid_origin');
   }
   const path = url.pathname;
+  if(path==='/api/v1/admin/models/preflight'&&request.method==='GET')return reply(await modelPreflight(env));
+  if(path==='/api/v1/admin/models/apply'&&request.method==='POST')return reply(await applyModels(env,actor,await readObject(request)));
+  if(path==='/api/v1/admin/geodata'&&request.method==='GET')return reply(await geoState(env));
+  if(path==='/api/v1/admin/geodata/check'&&request.method==='POST')return reply(await checkGeo(env));
+  if(path==='/api/v1/admin/geodata/activate'&&request.method==='POST')return reply(await activateGeo(env,actor,await readObject(request)));
+  if(path==='/api/v1/admin/geodata/rollback'&&request.method==='POST')return reply(await activateGeo(env,actor,await readObject(request),true));
+  if(path==='/api/v1/admin/archive'&&request.method==='GET')return reply(await archive(env));
+  const ud=/^\/api\/v1\/admin\/users\/([a-f0-9-]{36})(?:\/(deactivate|traffic))?$/.exec(path);
+  if(ud){
+    if(ud[2]==='traffic'&&request.method==='GET')return reply(await userTraffic(env,ud[1],url));
+    if(ud[2]==='deactivate'&&request.method==='POST')return reply(await deactivateOrDelete(env,actor,ud[1],await readObject(request),false));
+    if(!ud[2]&&request.method==='DELETE')return reply(await deactivateOrDelete(env,actor,ud[1],await readObject(request),true));
+  }
+  const nd=/^\/api\/v1\/admin\/nodes\/([a-f0-9-]{36})\/(reconnect|retire|retire\/confirm)$/.exec(path);
+  if(nd&&request.method==='POST')return reply(await(nd[2]==='reconnect'?reconnectNode:nd[2]==='retire/confirm'?confirmRetire:retireNode)(env,actor,nd[1],await readObject(request)));
+
   if (path === '/api/v1/admin/state' && request.method === 'GET') {
     const publicOrigin = localMode(url, env) ? url.origin : 'https://' + env.PUBLIC_HOST;
-    return reply({ ...await overview(env), publicOrigin, enrollments:await listEnrollments(env), agentRelease:releaseInfo(env,url) });
+    return reply({ ...await overview(env), publicOrigin, enrollments:await listEnrollments(env), agentRelease:releaseInfo(env,url),geodata:await geoState(env),xrayRelease:await xrayRelease(env) });
   }
   if(path==='/api/v1/admin/enrollments' && request.method==='POST') return reply(await createEnrollment(env,actor,await readObject(request)),201);
   if(path==='/api/v1/admin/enrollments' && request.method==='GET') return reply({enrollments:await listEnrollments(env)});
@@ -108,7 +141,7 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
   if (path === '/api/v1/admin/users' && request.method === 'POST') {
     return reply(await addUser(env, actor, await readObject(request)), 201);
   }
-  if (path === '/api/v1/admin/routes/catalog' && request.method === 'GET') return reply(catalog());
+  if (path === '/api/v1/admin/routes/catalog' && request.method === 'GET') return reply(catalog(await activeGeo(env)));
   if (path === '/api/v1/admin/routes/preview' && request.method === 'POST') {
     return reply(await previewRouteSet(env, await readObject(request)));
   }
@@ -129,7 +162,8 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
       const rows = await userLinkRows(env, user[1], Date.now());
       const links = await Promise.all(rows.map(async row => {
         const credential = await unseal(env, 'credential:' + row.user_id + ':' + row.node_id, row.credential);
-        const url = vlessUrl(row.config, credential, row.label);
+        if(!row.model)throw new HttpError(503,'node_model_missing');
+        const url=generateNodeLink(JSON.parse(row.model),credential,row.label);
         return url === null ? null : { label: row.label, url };
       }));
       return reply({ token, vless: links.filter(link => link !== null) });
@@ -149,7 +183,7 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
       return reply(await renameNode(env, actor, node[1], await readObject(request)));
     }
   }
-  if (request.method === 'GET' && ['/', '/app.js', '/style.css','/wizard.js','/client-model.js','/vless-import.js'].includes(path)) {
+  if (request.method === 'GET' && ['/', '/app.js', '/style.css','/wizard.js','/client-model.js','/vless-import.js','/traffic-view.js','/ui-format.js'].includes(path)) {
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
@@ -167,7 +201,7 @@ async function adminRoutes(request: Request, url: URL, env: Env) {
 }
 
 export default {
-  async scheduled(_event, env) { await cleanup(env); },
+  async scheduled(_event, env) { await cleanup(env); await cleanupTraffic(env); await checkXrayRelease(env); },
   async fetch(request, env) {
     const url = new URL(request.url);
     const local = localMode(url, env);

@@ -12,6 +12,7 @@ export interface Env {
   LOCAL_ADMIN_PASSWORD?: string;
   AGENT_INSTALLER_SHA256?: string;
   AGENT_RELEASE_VERSION?: string;
+  TRAFFIC_DAILY_WRITE_BUDGET?: string;
   HAPP_PROFILE_TITLE?: string;
   HAPP_UPDATE_INTERVAL_HOURS?: string;
   HAPP_SUPPORT_URL?: string;

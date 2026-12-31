@@ -37,9 +37,11 @@ mkdir -p "$1";out=$(CDPATH= cd -- "$1" && pwd)
 awk -v v="$version" -v t="$tag" -v k="$pub" '/^# XR_SIGNED_RELEASE_CONSTANTS$/{print "readonly rel_version=\047" v "\047\nreadonly rel_tag=\047" t "\047\nreadonly rel_pub=\047" k "\047";next}{print}' "$root/deploy/install-agent.sh" > "$out/install-agent.sh"
 chmod 0755 "$out/install-agent.sh"
 cp "$root/deploy/xrpanel-agent.service" "$out/"
+cp "$root/deploy/install-vps.sh" "$out/install-vps.sh"
+chmod 0755 "$out/install-vps.sh"
 cp "$root/docs/agent-release.md" "$out/INSTALL-ru.md"
 for arch in amd64 arm64; do (cd "$root/agent" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -buildvcs=false -trimpath -ldflags "-s -w -buildid=" -o "$out/xrpanel-agent-linux-$arch" .);done
-(cd "$out" && { printf '# xrpanel-agent version=%s tag=%s\n' "$version" "$tag";sha256sum INSTALL-ru.md install-agent.sh xrpanel-agent-linux-amd64 xrpanel-agent-linux-arm64 xrpanel-agent.service; } > SHA256SUMS)
+(cd "$out" && { printf '# xrpanel-agent version=%s tag=%s\n' "$version" "$tag";sha256sum INSTALL-ru.md install-agent.sh install-vps.sh xrpanel-agent-linux-amd64 xrpanel-agent-linux-arm64 xrpanel-agent.service; } > SHA256SUMS)
 openssl dgst -sha256 -sign "$key" -passin pass: -out "$out/SHA256SUMS.sig" "$out/SHA256SUMS"
 openssl pkey -pubin -inform DER -in "$tmp/pub.der" -pubout > "$out/signer-public.pem"
 openssl dgst -sha256 -verify "$out/signer-public.pem" -signature "$out/SHA256SUMS.sig" "$out/SHA256SUMS"

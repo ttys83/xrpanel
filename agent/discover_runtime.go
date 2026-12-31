@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type serviceInfo struct {
@@ -533,6 +534,22 @@ func inspectService(ctx context.Context, s serviceInfo, o setupOpts) (descriptor
 	if !d.APIOK {
 		d.Issue = "api_unavailable"
 	}
+	d.CheckedAt = time.Now().UnixMilli()
+	d.NginxVersion = nginxVersion(ctx)
+	if len(raw) > 0 && d.APIOK {
+		ok := statsPolicy(raw)
+		d.StatsOK = &ok
+		d.StatsCheckedAt = time.Now().UnixMilli()
+		if !ok {
+			d.StatsIssue = "stats_policy_missing"
+		} else {
+			if _, _, e := x.stats(ctx); e != nil {
+				ok = false
+				d.StatsIssue = "stats_unavailable"
+			}
+		}
+	}
+	addStandardEvidence(ctx, &d, raw)
 	return d, local
 }
 func discover(ctx context.Context, o setupOpts) (descriptor, localSetup) {

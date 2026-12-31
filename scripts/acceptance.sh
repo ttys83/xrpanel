@@ -20,8 +20,21 @@ for asset in geoip geosite;do
  printf '%s  %s\n' "$h" "$d/geo/$asset.dat" | sha256sum -c -
 done
 (cd agent && CGO_ENABLED=0 go build -trimpath -o "$d/agent" .)
-export XRPANEL_TEST_AGENT="$d/agent" XRPANEL_TEST_XRAY="$d/xray" XRPANEL_TEST_GEODATA="$d/geo"
+export XRPANEL_TEST_AGENT="$d/agent" XRPANEL_TEST_XRAY="$d/xray" XRPANEL_TEST_GEODATA="$d/geo" XRPANEL_TEST_WORKER_ROOT="$root" XRAY_TEST_BIN="$d/modern/xray"
+if command -v nginx >/dev/null 2>&1 && [ "$(printf '%s
+' 1.26.3 "$(nginx -v 2>&1 | sed 's@.*nginx/@@')" | sort -V | head -n1)" = 1.26.3 ];then
+ export XRAY_TEST_NGINX="$(command -v nginx)"
+else
+ # Pinned Debian 13 Nginx fixture, extraction only; never install/modify the runner service.
+ curl --proto '=https' --proto-redir '=https' --retry 2 -fsSL 'https://deb.debian.org/debian/pool/main/n/nginx/nginx_1.26.3-3+deb13u10_amd64.deb' -o "$d/nginx.deb"
+ printf '%s  %s
+' 222f1f296cb91a67323fdca0e37c4f34a7be78d14de043f15b2f76acdd8750a9 "$d/nginx.deb" | sha256sum -c -
+ dpkg-deb -x "$d/nginx.deb" "$d/nginx"
+ export XRAY_TEST_NGINX="$d/nginx/usr/sbin/nginx"
+ "$XRAY_TEST_NGINX" -v
+fi
 npm run check
 (cd agent && go vet ./... && go test -count=1 -race ./...)
 npm test
 sh tests/installer.test.sh
+sh tests/vps-install.test.sh

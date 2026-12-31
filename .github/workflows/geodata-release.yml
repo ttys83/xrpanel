@@ -1,0 +1,66 @@
+name: Verified GeoData mirror
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream YYYYMMDDHHMM tag (empty = latest)
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: geodata-mirror
+  cancel-in-progress: false
+jobs:
+  verify-and-publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: agent-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch exact pair, verify SHA-256, full protobuf and Xray
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="$REQUESTED"
+          if [[ -z "$version" ]]; then
+            version="$(curl --proto '=https' --proto-redir '=https' -fsSL https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest | jq -er '.tag_name')"
+          fi
+          [[ "$version" =~ ^[0-9]{12}$ ]]
+          echo "GEODATA_VERSION=$version" >> "$GITHUB_ENV"
+          d="$RUNNER_TEMP/verified-geodata";mkdir -p "$d"
+          curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/tags/$version" -o "$d/upstream.json"
+          jq -e --arg v "$version" '.tag_name==$v and .draft==false and .prerelease==false' "$d/upstream.json" >/dev/null
+          for kind in geoip geosite; do
+            for suffix in .dat .dat.sha256sum; do
+              curl --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 33554432 -fsSL "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/$version/$kind$suffix" -o "$d/$kind$suffix"
+            done
+            actual="$(sha256sum "$d/$kind.dat" | cut -d " " -f1)"
+            published="$(jq -er --arg n "$kind.dat" '.assets[] | select(.name==$n) | .digest' "$d/upstream.json")"
+            test "$published" = "sha256:$actual"
+          done
+          rm "$d/upstream.json"
+          curl --proto '=https' --proto-redir '=https' --max-time 120 -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip -o "$RUNNER_TEMP/xray.zip"
+          printf '%s  %s\n' 70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e "$RUNNER_TEMP/xray.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP"
+          chmod 755 "$RUNNER_TEMP/xray"
+          python3 scripts/geodata-catalog.py "$version" "$d" --mirror --xray "$RUNNER_TEMP/xray" > "$d/manifest.json"
+      - name: Publish new immutable version, never modify an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="geodata-$GEODATA_VERSION"
+          cd "$RUNNER_TEMP/verified-geodata"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no assets will be changed." >&2; exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified GeoData $GEODATA_VERSION" --notes "Exact upstream pair, checked by SHA-256 and full parser. Active XRPanel release is unchanged." --latest=false manifest.json geoip.dat geosite.dat geoip.dat.sha256sum geosite.dat.sha256sum
+          # Repository immutable-releases setting must be enabled. Fail closed
+          # if it is not; the Worker also rejects nonimmutable mirror releases.
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.immutable' | grep -Fx true

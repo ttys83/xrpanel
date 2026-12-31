@@ -23,43 +23,65 @@ import (
 var semVersion = regexp.MustCompile(`^Xray ([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:[ \r\n]|$)`)
 
 type candidate struct {
-	Tag          string   `json:"tag"`
-	Transport    string   `json:"transport"`
-	Listen       string   `json:"listen"`
-	Port         int      `json:"port"`
-	APIOK        bool     `json:"api_ok"`
-	Flows        []string `json:"flows"`
-	SNames       []string `json:"snames"`
-	ShortIDs     []string `json:"short_ids"`
-	PublicKey    string   `json:"public_key,omitempty"`
-	Endpoint     string   `json:"endpoint,omitempty"`
-	ExternalPort int      `json:"external_port,omitempty"`
-	Path         string   `json:"path,omitempty"`
-	Host         string   `json:"host,omitempty"`
-	Mode         string   `json:"mode,omitempty"`
-	ALPN         []string `json:"alpn,omitempty"`
+	Tag          string            `json:"tag"`
+	Transport    string            `json:"transport"`
+	Listen       string            `json:"listen"`
+	Port         int               `json:"port"`
+	APIOK        bool              `json:"api_ok"`
+	Flows        []string          `json:"flows"`
+	SNames       []string          `json:"snames"`
+	ShortIDs     []string          `json:"short_ids"`
+	PublicKey    string            `json:"public_key,omitempty"`
+	Endpoint     string            `json:"endpoint,omitempty"`
+	ExternalPort int               `json:"external_port,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	Host         string            `json:"host,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	ALPN         []string          `json:"alpn,omitempty"`
+	Source       string            `json:"source,omitempty"`
+	Standard     *standardEvidence `json:"standard,omitempty"`
 }
 type descriptor struct {
-	Hostname     string      `json:"hostname"`
-	AgentVersion string      `json:"agent_version"`
-	XrayVersion  string      `json:"xray_version"`
-	ServiceOK    bool        `json:"service_ok"`
-	APIOK        bool        `json:"api_ok"`
-	Issue        string      `json:"issue"`
-	Candidates   []candidate `json:"candidates"`
+	Hostname       string      `json:"hostname"`
+	AgentVersion   string      `json:"agent_version"`
+	XrayVersion    string      `json:"xray_version"`
+	ServiceOK      bool        `json:"service_ok"`
+	APIOK          bool        `json:"api_ok"`
+	Issue          string      `json:"issue"`
+	Candidates     []candidate `json:"candidates"`
+	NginxVersion   string      `json:"nginx_version,omitempty"`
+	CheckedAt      int64       `json:"checked_at,omitempty"`
+	StatsOK        *bool       `json:"stats_ok,omitempty"`
+	StatsIssue     string      `json:"stats_issue,omitempty"`
+	StatsCheckedAt int64       `json:"stats_checked_at,omitempty"`
 }
 type health struct {
-	APIOK        bool   `json:"api_ok"`
-	Inbound      string `json:"inbound"`
-	AgentVersion string `json:"agent_version"`
-	XrayVersion  string `json:"xray_version"`
-	Issue        string `json:"issue"`
+	APIOK            bool   `json:"api_ok"`
+	Inbound          string `json:"inbound"`
+	AgentVersion     string `json:"agent_version"`
+	XrayVersion      string `json:"xray_version"`
+	Issue            string `json:"issue"`
+	CheckedAt        int64  `json:"checked_at,omitempty"`
+	NginxVersion     string `json:"nginx_version,omitempty"`
+	StatsOK          *bool  `json:"stats_ok,omitempty"`
+	StatsIssue       string `json:"stats_issue,omitempty"`
+	StatsCheckedAt   int64  `json:"stats_checked_at,omitempty"`
+	TrafficQueue     *int   `json:"traffic_queue,omitempty"`
+	TrafficGap       *bool  `json:"traffic_gap,omitempty"`
+	StreamID         string `json:"stream_id,omitempty"`
+	TrafficLastSeq   *int64 `json:"traffic_last_seq,omitempty"`
+	TLSOK            *bool  `json:"tls_ok,omitempty"`
+	DNSOK            *bool  `json:"dns_ok,omitempty"`
+	CertExpiresAt    int64  `json:"cert_expires_at,omitempty"`
+	LocalTransportOK *bool  `json:"local_transport_ok,omitempty"`
+	ProfileMatch     *bool  `json:"profile_match,omitempty"`
 }
 type localSetup struct{ Binary, API string }
 type setupOpts struct {
 	Invocation                                                   string
 	Unit, Binary, Config, Confdir, API, EnvFile, Panel, CodeFile string
 	CodeStdin                                                    bool
+	Reconnect                                                    bool
 }
 type mapj = map[string]any
 

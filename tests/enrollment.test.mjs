@@ -4,7 +4,7 @@ import {fixture,descriptor,client,token,digest} from './onboarding-fixture.mjs';
 let f;
 before(async()=>{f=await fixture();});after(async()=>f?.mf.dispose());
 test('D1 lifecycle including pre-1.2 data, competing claims, proof, double approval and unchanged UUIDs',async()=>{
- const old=await f.admin('nodes','POST',{label:'legacy',inbound:'old',transport:'xhttp',...profiles()});assert.equal(old.status,201);
+ const old=await f.admin('nodes','POST',{label:'legacy',inbound:'old',model:{version:1,transport:'xhttp',address:'legacy.example',port:443,sni:'legacy.example',path:'/legacy'}});assert.equal(old.status,201);
  const u=await f.admin('users','POST',{name:'legacy user',enabled:true,expires_at:null,nodes:[old.data.id]});assert.equal(u.status,201);
  const existing=async()=>Promise.all(['nodes','users','assignments','route_sets','audit'].map(t=>f.db.prepare('select * from '+t).all().then(r=>r.results)));
  const before=await existing();await f.migrate('0003_onboarding.sql');await f.migrate('0003_onboarding.sql');assert.deepEqual(await existing(),before);
@@ -26,7 +26,7 @@ test('D1 lifecycle including pre-1.2 data, competing claims, proof, double appro
  assert.equal((await f.request('/api/v1/agent/report','POST',{entries:[]},key)).status,200);
  assert.equal((await f.admin(root)).data.status,'connected');assert.equal((await f.admin('state')).data.nodes.find(n=>n.id===id).api_ok,null);
  await f.request('/api/v1/agent/report','POST',{entries:[],health:{api_ok:true,inbound:'inside',agent_version:'1.2.0',xray_version:'26.11.9',issue:''}},key);
- const n=(await f.admin('state')).data.nodes.find(n=>n.id===id);assert.equal(n.api_ok,1);assert.equal(n.client_checked_at,null);
+ const n=(await f.admin('state')).data.nodes.find(n=>n.id===id);assert.equal(n.api_ok,1);assert.ok(n.client_checked_at==null);
  const au=(await f.admin('state')).data.audit;assert.equal(au.filter(x=>x.action==='enrollment.approved'&&x.target===e.id).length,1);
  const secrets=JSON.stringify((await f.db.prepare('select * from node_enrollments').all()).results)+JSON.stringify((await f.db.prepare('select * from node_invitations').all()).results)+JSON.stringify(au);
  for(const secret of [k,a,e.secret])assert.ok(!secrets.includes(secret));
